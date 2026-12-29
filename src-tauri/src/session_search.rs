@@ -88,14 +88,8 @@ pub fn init_session_search_schema(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("初始化会话搜索元数据表失败: {e}"))?;
 
     // Ensure new columns exist on existing DBs before checking schema version
-    let _ = conn.execute(
-        "ALTER TABLE session_search_meta ADD COLUMN engine TEXT NOT NULL DEFAULT 'claude'",
-        [],
-    );
-    let _ = conn.execute(
-        "ALTER TABLE session_search_meta ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
-        [],
-    );
+    crate::db::migrate_column(conn, "ALTER TABLE session_search_meta ADD COLUMN engine TEXT NOT NULL DEFAULT 'claude'")?;
+    crate::db::migrate_column(conn, "ALTER TABLE session_search_meta ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")?;
 
     // Existing catalogues stay readable until the background index worker atomically
     // replaces the virtual table. Startup never walks JSONL or recompresses a library.

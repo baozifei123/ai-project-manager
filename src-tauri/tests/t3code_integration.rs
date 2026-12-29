@@ -551,6 +551,7 @@ fn worktree_scan_and_clean_enforces_safety_locks_and_path_containment() {
     fs::create_dir_all(&wt_corrupt).unwrap();
     fs::write(wt_corrupt.join(".git"), "gitdir: /nonexistent/broken/gitdir\n").unwrap();
 
+    run_git(&wt_dirty, &["push", "-u", "origin", "feat/dirty"]);
     // Make wt_dirty have uncommitted changes
     fs::write(wt_dirty.join("uncommitted.txt"), "wip").unwrap();
 
@@ -646,6 +647,22 @@ fn worktree_scan_and_clean_enforces_safety_locks_and_path_containment() {
         .unwrap_or("")
         .contains("探测失败"));
 
+    run_git(&main_repo, &["config", "status.showUntrackedFiles", "no"]);
+    let untracked = wt_clean.join("untracked-probe.txt");
+    fs::write(&untracked, "must survive").unwrap();
+    let locked = scan_t3_worktrees(Some(&t3_home_str), &[]).unwrap();
+    let entry = locked.entries.iter().find(|e| e.name == "wt-clean").unwrap();
+    assert!(entry.locked_by_safety && entry.dirty_count == 1);
+    for (dry_run, use_recycle_bin) in [(true, false), (false, true), (false, false)] {
+        let report = clean_t3_worktrees(None, &T3WorktreeCleanRequest {
+            home_override: Some(t3_home_str.clone()), paths: vec![entry.path.clone()],
+            force_dirty: false, use_recycle_bin, dry_run,
+        }, &[]).unwrap();
+        assert_eq!((report.succeeded, report.skipped), (0, 1));
+        assert_eq!(fs::read_to_string(&untracked).unwrap(), "must survive");
+    }
+    fs::remove_file(untracked).unwrap();
+
     // 1. Clean without force_dirty: must skip active, dirty, no-upstream, detached, corrupt, AND main_repo,
     //    and ONLY delete wt_clean (which is clean + pushed to origin).
     let requested = vec![
@@ -673,6 +690,22 @@ fn worktree_scan_and_clean_enforces_safety_locks_and_path_containment() {
     assert_eq!(dry_clean.skipped, 6);
     assert!(wt_clean.is_dir(), "dry_run must not delete wt_clean");
 
+    // A running thread appeared after preview. Neither archived flag nor force may override it.
+    let conn = Connection::open(t3_home.join("userdata/statev2.sqlite")).unwrap();
+    for (id, status) in [("late", "running"), ("old", "completed")] {
+        insert_t3_thread(&conn, id, "p_main", id, "2026-01-02", Some("2026-01-03"),
+            &serde_json::json!({"worktreePath": wt_clean}).to_string(), Some(status));
+    }
+    let forced = T3WorktreeCleanRequest {
+        home_override: Some(t3_home_str.clone()),
+        paths: vec![e_clean.path.clone(), e_corrupt.path.clone(), e_active.path.clone()],
+        force_dirty: true, use_recycle_bin: false, dry_run: false,
+    };
+    assert_eq!(clean_t3_worktrees(None, &forced, &[]).unwrap().skipped, 3);
+    conn.execute("UPDATE orchestration_v2_projection_threads SET payload_json='{' WHERE thread_id='late'", []).unwrap();
+    assert_eq!(clean_t3_worktrees(None, &forced, &[]).unwrap().skipped, 3);
+    conn.execute("DELETE FROM orchestration_v2_projection_threads WHERE thread_id IN ('late','old')", []).unwrap();
+    drop(conn);
     let real_clean = clean_t3_worktrees(
         None,
         &T3WorktreeCleanRequest {
@@ -934,4 +967,84 @@ fn worktree_clean_rejects_non_worktree_dot_git_files_and_protects_junction_alias
     assert!(ext_submodule.is_dir(), "submodule must NEVER be deleted");
     assert!(ext_separate.is_dir(), "--separate-git-dir repo must NEVER be deleted");
     assert!(ext_forged.is_dir(), "forged .git dir must NEVER be deleted");
+}
+
+#[test]
+fn p2_02_worktree_scan_marks_unknown_when_state_db_missing_and_blocks_force_clean() {
+    let tmp = TempDir::new().unwrap();
+    let t3_home = tmp.path().join("t3_missing_db");
+    let worktrees_root = t3_home.join("worktrees").join("demo-slug");
+    fs::create_dir_all(&worktrees_root).unwrap();
+
+    // Bare origin + main repo + clean pushed linked worktree, but NO statev2.sqlite!
+    let origin_bare = tmp.path().join("origin.git");
+    fs::create_dir_all(&origin_bare).unwrap();
+    run_git(&origin_bare, &["init", "--bare"]);
+
+    let main_repo = tmp.path().join("main-repo");
+    fs::create_dir_all(&main_repo).unwrap();
+    run_git(&main_repo, &["init", "-b", "main"]);
+    fs::write(main_repo.join("README.md"), "init\n").unwrap();
+    run_git(&main_repo, &["add", "."]);
+    run_git(
+        &main_repo,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "init",
+        ],
+    );
+    run_git(
+        &main_repo,
+        &["remote", "add", "origin", &origin_bare.to_string_lossy()],
+    );
+    run_git(&main_repo, &["push", "-u", "origin", "main"]);
+
+    let wt_clean = worktrees_root.join("wt-clean");
+    run_git(
+        &main_repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat/clean",
+            &wt_clean.to_string_lossy(),
+        ],
+    );
+    run_git(&wt_clean, &["push", "-u", "origin", "feat/clean"]);
+
+    let t3_home_str = t3_home.to_string_lossy().to_string();
+    let scan = scan_t3_worktrees(Some(&t3_home_str), &[]).unwrap();
+    let entry = scan
+        .entries
+        .iter()
+        .find(|e| e.name == "wt-clean")
+        .expect("wt-clean should be scanned");
+    assert_eq!(
+        entry.status, "unknown",
+        "missing statev2.sqlite must mark worktree as unknown rather than orphan"
+    );
+    assert!(entry.locked_by_safety);
+
+    // Even with force_dirty = true and permanent delete, unknown state MUST be skipped
+    for dry_run in [true, false] {
+        let rep = clean_t3_worktrees(
+            None,
+            &T3WorktreeCleanRequest {
+                home_override: Some(t3_home_str.clone()),
+                paths: vec![entry.path.clone()],
+                force_dirty: true,
+                use_recycle_bin: false,
+                dry_run,
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!((rep.succeeded, rep.skipped), (0, 1));
+        assert!(wt_clean.is_dir(), "unknown worktree must survive force clean");
+    }
 }

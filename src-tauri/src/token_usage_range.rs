@@ -9,7 +9,7 @@ use std::fs::File;
 #[cfg(test)]
 use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration as StdDuration, Instant};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -98,27 +98,142 @@ pub(crate) fn extract_orca_worktree_project_folder(cwd_norm: &str) -> Option<&st
 const WORKTREE_MAIN_REPO_CACHE_TTL: StdDuration = StdDuration::from_secs(5);
 const WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES: usize = 1024;
 
-type WorktreeMainRepoCacheMap = HashMap<String, (Instant, Option<String>)>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WorktreeGitProbe {
+    /// Live linked Git worktree `.git` file pointing to `<main_repo>/.git/worktrees/<name>`.
+    LinkedMainRepo(String),
+    /// Encountered an explicit Git boundary (normal `.git` dir, submodule `.git` file,
+    /// unreadable/invalid `.git` pointer, I/O error, or drive-relative/non-absolute path).
+    /// Must NOT fall back to historical folder-name guessing.
+    OtherGitBoundary,
+    /// No `.git` boundary found along the path hierarchy (e.g. deleted historical worktree).
+    NoGitBoundary,
+}
 
-static WORKTREE_MAIN_REPO_CACHE: OnceLock<Mutex<WorktreeMainRepoCacheMap>> = OnceLock::new();
+#[derive(Debug, Clone)]
+struct WorktreeCacheEntry {
+    inserted_at: Instant,
+    last_access_seq: u64,
+    probe: WorktreeGitProbe,
+}
 
-fn worktree_main_repo_cache() -> &'static Mutex<WorktreeMainRepoCacheMap> {
-    WORKTREE_MAIN_REPO_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+type InflightProbeSlot = Arc<(Mutex<Option<WorktreeGitProbe>>, Condvar)>;
+
+struct WorktreeProbeCacheState {
+    entries: HashMap<String, WorktreeCacheEntry>,
+    inflight: HashMap<String, InflightProbeSlot>,
+    access_seq: u64,
+}
+
+impl WorktreeProbeCacheState {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            inflight: HashMap::new(),
+            access_seq: 0,
+        }
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        self.access_seq = self.access_seq.wrapping_add(1);
+        self.access_seq
+    }
+}
+
+static WORKTREE_MAIN_REPO_CACHE: OnceLock<Mutex<WorktreeProbeCacheState>> = OnceLock::new();
+
+fn worktree_main_repo_cache() -> &'static Mutex<WorktreeProbeCacheState> {
+    WORKTREE_MAIN_REPO_CACHE.get_or_init(|| Mutex::new(WorktreeProbeCacheState::new()))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CLOCK_OFFSET_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+static TEST_WORKTREE_DISK_PROBES_BY_KEY: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+
+#[cfg(test)]
+fn test_disk_probes_for_key(cwd: &str) -> usize {
+    let key = norm_path_lower(cwd);
+    TEST_WORKTREE_DISK_PROBES_BY_KEY
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .get(&key)
+        .copied()
+        .unwrap_or(0)
+}
+
+#[inline]
+fn cache_now() -> Instant {
+    #[cfg(test)]
+    {
+        let offset = TEST_CLOCK_OFFSET_MS.with(|c| c.get());
+        Instant::now() + StdDuration::from_millis(offset)
+    }
+    #[cfg(not(test))]
+    {
+        Instant::now()
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn evict_git_worktree_main_repo_cache_entry(cwd: &str) {
     let key = norm_path_lower(cwd);
     if let Ok(mut cache) = worktree_main_repo_cache().lock() {
-        cache.remove(&key);
+        cache.entries.remove(&key);
     }
 }
 
+fn is_drive_relative_windows_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return !matches!(bytes.get(2), Some(b'\\') | Some(b'/'));
+    }
+    false
+}
+
+/// Strips Windows verbatim prefix (`\\?\UNC\` or `\\?\X:\`) for lexical folding while
+/// remembering the prefix kind so callers can preserve exact verbatim I/O paths when needed.
+fn unwrap_verbatim_for_lexical(raw: &str) -> (Option<&'static str>, String) {
+    if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case(r"\\?\unc\") {
+        let rest = raw[8..].replace('/', "\\");
+        return (Some(r"\\?\UNC\"), format!(r"\\{rest}"));
+    }
+    if raw.len() >= 6 && raw.starts_with(r"\\?\") {
+        let rest = &raw[4..];
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return (Some(r"\\?\"), rest.replace('/', "\\"));
+        }
+    }
+    (None, raw.to_string())
+}
+
+fn rewrap_verbatim(prefix: Option<&'static str>, folded: PathBuf) -> PathBuf {
+    let Some(pre) = prefix else {
+        return folded;
+    };
+    let s = folded.to_string_lossy();
+    if pre == r"\\?\UNC\" {
+        if let Some(rest) = s.strip_prefix(r"\\") {
+            return PathBuf::from(format!(r"\\?\UNC\{rest}"));
+        }
+    } else if pre == r"\\?\" {
+        return PathBuf::from(format!(r"\\?\{s}"));
+    }
+    folded
+}
+
 /// Lexically normalizes a path by folding `.` and `..` components without touching
-/// the filesystem (avoids Windows `\\?\` verbatim prefixes and symlink/junction drift).
+/// the filesystem (supports standard, UNC, and Windows `\\?\` verbatim prefixes).
 fn normalize_path_lexical(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let (verbatim_prefix, unwrapped) = unwrap_verbatim_for_lexical(&raw);
+    let parse_path = Path::new(&unwrapped);
     let mut stack: Vec<Component<'_>> = Vec::new();
-    for comp in path.components() {
+    for comp in parse_path.components() {
         match comp {
             Component::Prefix(_) => {
                 stack.clear();
@@ -154,7 +269,7 @@ fn normalize_path_lexical(path: &Path) -> PathBuf {
     for c in stack {
         out.push(c.as_os_str());
     }
-    out
+    rewrap_verbatim(verbatim_prefix, out)
 }
 
 /// Parses a linked worktree `.git` file directly inside `worktree_dir` and returns
@@ -172,7 +287,7 @@ pub(crate) fn parse_git_worktree_gitdir_and_main_repo(
         .lines()
         .find_map(|line| line.trim().strip_prefix("gitdir:"))?
         .trim();
-    if gitdir.is_empty() {
+    if gitdir.is_empty() || is_drive_relative_windows_path(gitdir) {
         return None;
     }
     let raw_gd = {
@@ -180,7 +295,12 @@ pub(crate) fn parse_git_worktree_gitdir_and_main_repo(
         if p.is_absolute() {
             p
         } else {
-            worktree_dir.join(p)
+            // Unwrap verbatim prefix on base before joining relative gitdir so `/` and `..`
+            // fold identically on Windows.
+            let base_raw = worktree_dir.to_string_lossy();
+            let (base_pre, base_unwrapped) = unwrap_verbatim_for_lexical(&base_raw);
+            let joined = PathBuf::from(base_unwrapped).join(gitdir.replace('/', "\\"));
+            rewrap_verbatim(base_pre, normalize_path_lexical(&joined))
         }
     };
     let gd_path = normalize_path_lexical(&raw_gd);
@@ -214,59 +334,196 @@ pub(crate) fn parse_git_worktree_main_repo_dir(worktree_dir: &Path) -> Option<Pa
     parse_git_worktree_gitdir_and_main_repo(worktree_dir).map(|(_, repo_root)| repo_root)
 }
 
-fn resolve_git_worktree_main_repo_uncached(cwd: &str) -> Option<String> {
-    let mut cur = Path::new(cwd);
+fn resolve_git_worktree_probe_uncached(cwd: &str) -> WorktreeGitProbe {
+    #[cfg(test)]
+    {
+        let key = norm_path_lower(cwd);
+        if let Ok(mut map) = TEST_WORKTREE_DISK_PROBES_BY_KEY
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+        {
+            *map.entry(key).or_insert(0) += 1;
+        }
+    }
+
+    if is_drive_relative_windows_path(cwd) {
+        return WorktreeGitProbe::OtherGitBoundary;
+    }
+    let path = Path::new(cwd);
+    if !path.is_absolute() {
+        return WorktreeGitProbe::OtherGitBoundary;
+    }
+    let cwd_missing = match fs::metadata(path) {
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => return WorktreeGitProbe::OtherGitBoundary,
+    };
+
+    let mut cur = path;
     loop {
         let dot_git = cur.join(".git");
-        if dot_git.is_file() {
-            return parse_git_worktree_main_repo_dir(cur)
-                .map(|p| p.to_string_lossy().to_string());
-        }
-        if dot_git.is_dir() {
-            return None;
+        match fs::metadata(&dot_git) {
+            Ok(meta) if meta.is_file() => {
+                return match parse_git_worktree_main_repo_dir(cur) {
+                    Some(repo) => {
+                        WorktreeGitProbe::LinkedMainRepo(repo.to_string_lossy().to_string())
+                    }
+                    None => WorktreeGitProbe::OtherGitBoundary,
+                };
+            }
+            Ok(_) => {
+                // Normal `.git` directory or non-regular entry -> explicit repo boundary.
+                return WorktreeGitProbe::OtherGitBoundary;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                if !cwd_missing {
+                    return WorktreeGitProbe::OtherGitBoundary;
+                }
+            }
         }
         cur = match cur.parent() {
             Some(parent) if parent != cur => parent,
-            _ => return None,
+            _ => return WorktreeGitProbe::NoGitBoundary,
         };
+    }
+}
+
+struct InflightCleanupGuard<'a> {
+    key: &'a str,
+    slot: InflightProbeSlot,
+    completed: bool,
+}
+
+impl Drop for InflightCleanupGuard<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            if let Ok(mut cache) = worktree_main_repo_cache().lock() {
+                cache.inflight.remove(self.key);
+            }
+            if let Ok(mut val) = self.slot.0.lock() {
+                if val.is_none() {
+                    *val = Some(WorktreeGitProbe::OtherGitBoundary);
+                }
+            }
+            self.slot.1.notify_all();
+        }
+    }
+}
+
+/// Cached, single-flight, bounded-LRU probe for `cwd` Git worktree attribution.
+/// Disk I/O runs strictly outside the global cache lock; concurrent cold queries for
+/// the same normalized path key share a single probe.
+pub(crate) fn resolve_git_worktree_probe(cwd: &str) -> WorktreeGitProbe {
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() || is_drive_relative_windows_path(trimmed) {
+        return WorktreeGitProbe::OtherGitBoundary;
+    }
+    let key = norm_path_lower(trimmed);
+    if key.is_empty() {
+        return WorktreeGitProbe::OtherGitBoundary;
+    }
+
+    let now = cache_now();
+    let slot_to_wait_or_run: Result<WorktreeGitProbe, (InflightProbeSlot, bool)> = {
+        match worktree_main_repo_cache().lock() {
+            Ok(mut cache) => {
+                if let Some(entry) = cache.entries.get(&key) {
+                    if now.saturating_duration_since(entry.inserted_at)
+                        < WORKTREE_MAIN_REPO_CACHE_TTL
+                    {
+                        let probe = entry.probe.clone();
+                        let seq = cache.next_seq();
+                        if let Some(e) = cache.entries.get_mut(&key) {
+                            e.last_access_seq = seq;
+                        }
+                        Ok(probe)
+                    } else if let Some(existing) = cache.inflight.get(&key) {
+                        Err((Arc::clone(existing), false))
+                    } else {
+                        let slot: InflightProbeSlot = Arc::new((Mutex::new(None), Condvar::new()));
+                        cache.inflight.insert(key.clone(), Arc::clone(&slot));
+                        Err((slot, true))
+                    }
+                } else if let Some(existing) = cache.inflight.get(&key) {
+                    Err((Arc::clone(existing), false))
+                } else {
+                    let slot: InflightProbeSlot = Arc::new((Mutex::new(None), Condvar::new()));
+                    cache.inflight.insert(key.clone(), Arc::clone(&slot));
+                    Err((slot, true))
+                }
+            }
+            Err(_) => Ok(resolve_git_worktree_probe_uncached(trimmed)),
+        }
+    };
+
+    match slot_to_wait_or_run {
+        Ok(hit) => hit,
+        Err((slot, false)) => {
+            let mut guard = slot.0.lock().unwrap_or_else(|e| e.into_inner());
+            while guard.is_none() {
+                guard = slot.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            guard.clone().unwrap_or(WorktreeGitProbe::OtherGitBoundary)
+        }
+        Err((slot, true)) => {
+            let mut guard = InflightCleanupGuard {
+                key: &key,
+                slot: Arc::clone(&slot),
+                completed: false,
+            };
+            let resolved = resolve_git_worktree_probe_uncached(trimmed);
+            let done_at = cache_now();
+            if let Ok(mut cache) = worktree_main_repo_cache().lock() {
+                cache.inflight.remove(&key);
+                if !cache.entries.contains_key(&key)
+                    && cache.entries.len() >= WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES
+                {
+                    cache.entries.retain(|_, e| {
+                        done_at.saturating_duration_since(e.inserted_at)
+                            < WORKTREE_MAIN_REPO_CACHE_TTL
+                    });
+                    while cache.entries.len() >= WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES {
+                        let lru_key = cache
+                            .entries
+                            .iter()
+                            .min_by_key(|(_, e)| e.last_access_seq)
+                            .map(|(k, _)| k.clone());
+                        if let Some(victim) = lru_key {
+                            cache.entries.remove(&victim);
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                let seq = cache.next_seq();
+                cache.entries.insert(
+                    key.clone(),
+                    WorktreeCacheEntry {
+                        inserted_at: done_at,
+                        last_access_seq: seq,
+                        probe: resolved.clone(),
+                    },
+                );
+            }
+            if let Ok(mut val) = slot.0.lock() {
+                *val = Some(resolved.clone());
+            }
+            slot.1.notify_all();
+            guard.completed = true;
+            resolved
+        }
     }
 }
 
 /// If `cwd` lies inside an on-disk Git linked worktree (`.git` file pointing to
 /// `<main_repo>/.git/worktrees/<name>`), resolves the parent repository root path.
-///
-/// Results (including negative lookups) are cached in a bounded short-TTL in-memory map
-/// so hot per-turn / per-request attribution loops avoid repeated disk `stat`/reads.
+#[cfg(test)]
 pub(crate) fn resolve_git_worktree_main_repo(cwd: &str) -> Option<String> {
-    let key = norm_path_lower(cwd);
-    if key.is_empty() {
-        return None;
+    match resolve_git_worktree_probe(cwd) {
+        WorktreeGitProbe::LinkedMainRepo(repo) => Some(repo),
+        _ => None,
     }
-
-    let now = Instant::now();
-    if let Ok(cache) = worktree_main_repo_cache().lock() {
-        if let Some((inserted_at, cached)) = cache.get(&key) {
-            if now.saturating_duration_since(*inserted_at) < WORKTREE_MAIN_REPO_CACHE_TTL {
-                return cached.clone();
-            }
-        }
-    }
-
-    let resolved = resolve_git_worktree_main_repo_uncached(cwd);
-
-    if let Ok(mut cache) = worktree_main_repo_cache().lock() {
-        if cache.len() >= WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES {
-            cache.retain(|_, (ts, _)| {
-                now.saturating_duration_since(*ts) < WORKTREE_MAIN_REPO_CACHE_TTL
-            });
-            if cache.len() >= WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES {
-                cache.clear();
-            }
-        }
-        cache.insert(key, (now, resolved.clone()));
-    }
-
-    resolved
 }
 
 /// Single authoritative cross-engine project attribution matcher shared by
@@ -338,7 +595,7 @@ impl<'a, T> ProjectCwdMatcher<'a, T> {
             return None;
         }
 
-        // 1. Exact managed project root match
+        // 1. Exact managed project root match (0 disk I/O)
         if let Some(hit) = self.match_exact(&cwd_key) {
             return Some(hit);
         }
@@ -346,7 +603,8 @@ impl<'a, T> ProjectCwdMatcher<'a, T> {
         // 2. Live on-disk Git linked worktree `.git` pointer (any directory layout, cached 5s)
         //    Runs BEFORE parent prefix match so managed parent folders (e.g. `E:\sandbox`)
         //    do not hijack linked worktrees pointing to another repo.
-        if let Some(main_repo) = resolve_git_worktree_main_repo(raw_cwd) {
+        let probe = resolve_git_worktree_probe(raw_cwd);
+        if let WorktreeGitProbe::LinkedMainRepo(main_repo) = probe {
             let main_key = crate::models::path_key(&main_repo);
             return self.match_direct(&main_key);
         }
@@ -356,31 +614,34 @@ impl<'a, T> ProjectCwdMatcher<'a, T> {
             return Some(hit);
         }
 
-        // 4. Fallback for historical/deleted T3 or Orca worktrees whose `.git` file no longer exists on disk
-        if let Some(wt_folder) = extract_t3_worktree_project_folder(&cwd_key)
-            .or_else(|| extract_orca_worktree_project_folder(&cwd_key))
-        {
-            let mut folder_matches: Vec<&'a T> = self
-                .entries_desc
-                .iter()
-                .filter(|(_, p, _)| p.folder_name.to_lowercase() == wt_folder)
-                .map(|(_, _, item)| *item)
-                .collect();
-            if folder_matches.len() == 1 {
-                return folder_matches.pop();
-            }
-            let mut display_matches: Vec<&'a T> = self
-                .entries_desc
-                .iter()
-                .filter(|(_, p, _)| {
-                    p.display_name
-                        .as_deref()
-                        .is_some_and(|d| d.trim().to_lowercase() == wt_folder)
-                })
-                .map(|(_, _, item)| *item)
-                .collect();
-            if display_matches.len() == 1 {
-                return display_matches.pop();
+        // 4. Fallback for historical/deleted T3 or Orca worktrees ONLY when no explicit
+        //    Git boundary (normal `.git` dir, submodule `.git` file, or I/O error) was hit.
+        if probe == WorktreeGitProbe::NoGitBoundary {
+            if let Some(wt_folder) = extract_t3_worktree_project_folder(&cwd_key)
+                .or_else(|| extract_orca_worktree_project_folder(&cwd_key))
+            {
+                let mut folder_matches: Vec<&'a T> = self
+                    .entries_desc
+                    .iter()
+                    .filter(|(_, p, _)| p.folder_name.to_lowercase() == wt_folder)
+                    .map(|(_, _, item)| *item)
+                    .collect();
+                if folder_matches.len() == 1 {
+                    return folder_matches.pop();
+                }
+                let mut display_matches: Vec<&'a T> = self
+                    .entries_desc
+                    .iter()
+                    .filter(|(_, p, _)| {
+                        p.display_name
+                            .as_deref()
+                            .is_some_and(|d| d.trim().to_lowercase() == wt_folder)
+                    })
+                    .map(|(_, _, item)| *item)
+                    .collect();
+                if display_matches.len() == 1 {
+                    return display_matches.pop();
+                }
             }
         }
 
@@ -1346,8 +1607,8 @@ mod tests {
         );
         {
             let mut cache = worktree_main_repo_cache().lock().unwrap();
-            let entry = cache.get_mut(&norm_path_lower(&live_str)).unwrap();
-            entry.0 = Instant::now() - WORKTREE_MAIN_REPO_CACHE_TTL;
+            let entry = cache.entries.get_mut(&norm_path_lower(&live_str)).unwrap();
+            entry.inserted_at = cache_now() - WORKTREE_MAIN_REPO_CACHE_TTL;
         }
         assert_eq!(resolve_git_worktree_main_repo(&live_str), first);
     }
@@ -1463,5 +1724,195 @@ mod tests {
             .match_cwd(Some(&deleted_t3_wt.to_string_lossy()))
             .expect("deleted historical .t3 worktree should fall back to unique folder_name");
         assert_eq!(hist_hit.id, projects[0].id);
+    }
+
+    #[test]
+    fn p1_01_and_p2_01_extended_paths_git_boundaries_drive_relative_and_bounded_cache() {
+        let temp = tempdir().unwrap();
+        let db = Database::open(&temp.path().join("p201.db")).unwrap();
+
+        // 1. Extended drive (`\\?\C:\...`) and UNC (`\\?\UNC\...` vs `\\...`) equivalence in path_key
+        assert_eq!(
+            norm_path_lower(r"\\?\C:\Repos\中文项目\"),
+            norm_path_lower(r"c:/repos/中文项目")
+        );
+        assert_eq!(norm_path_lower(r"\\?\C:\"), norm_path_lower(r"C:\"));
+        assert_eq!(
+            norm_path_lower(r"\\?\UNC\Server\Share\Repo\"),
+            norm_path_lower(r"\\server\share\repo")
+        );
+
+        // Lexical folding: root overflow, UNC, extended drive, cross-drive absolute
+        assert_eq!(
+            normalize_path_lexical(Path::new(r"C:\..\..\..\repos\alpha")),
+            PathBuf::from(r"C:\repos\alpha")
+        );
+        assert_eq!(
+            normalize_path_lexical(Path::new(r"\\?\UNC\srv\sh\a\b\..\..\repo")),
+            PathBuf::from(r"\\?\UNC\srv\sh\repo")
+        );
+
+        // 2. Managed project registered with plain drive path, worktree `.git` uses `\\?\` extended drive prefix
+        let alpha_repo = temp.path().join("中文目录").join("alpha");
+        let ext_wt = temp.path().join("ext_wt").join("feat-ext");
+        fs::create_dir_all(alpha_repo.join(".git").join("worktrees").join("feat-ext")).unwrap();
+        fs::create_dir_all(&ext_wt).unwrap();
+        let verbatim_gitdir = format!(
+            r"\\?\{}\.git\worktrees\feat-ext",
+            alpha_repo.to_string_lossy().trim_start_matches(r"\\?\")
+        );
+        fs::write(ext_wt.join(".git"), format!("gitdir: {verbatim_gitdir}\n")).unwrap();
+
+        let alpha = db
+            .upsert_discovered_project(&alpha_repo.to_string_lossy(), true)
+            .unwrap();
+        let projects = [alpha.clone()];
+        let matcher = ProjectCwdMatcher::from_items(&projects, |p| p);
+
+        // Exact managed root hit MUST perform 0 disk probes
+        let alpha_str = alpha_repo.to_string_lossy().to_string();
+        let before_exact = test_disk_probes_for_key(&alpha_str);
+        assert_eq!(
+            matcher.match_cwd(Some(&alpha_str)).map(|p| p.id.as_str()),
+            Some(alpha.id.as_str())
+        );
+        assert_eq!(
+            test_disk_probes_for_key(&alpha_str),
+            before_exact,
+            "exact managed project root match must perform 0 disk I/O"
+        );
+
+        // Extended drive prefix in both cwd and gitdir resolves to managed `alpha`
+        let ext_wt_verbatim = format!(
+            r"\\?\{}",
+            ext_wt.to_string_lossy().trim_start_matches(r"\\?\")
+        );
+        assert_eq!(
+            matcher.match_cwd(Some(&ext_wt_verbatim)).map(|p| p.id.as_str()),
+            Some(alpha.id.as_str()),
+            "\\?\\ extended drive prefix worktree must attribute to plain-drive managed project"
+        );
+
+        // 3. Explicit Git boundary under `orca/workspaces/alpha/wt/`:
+        //    both normal `.git` dir AND submodule `.git` file MUST NOT fall back to historical name matching!
+        let orca_normal_git = temp
+            .path()
+            .join("orca")
+            .join("workspaces")
+            .join("alpha")
+            .join("independent-repo");
+        fs::create_dir_all(orca_normal_git.join(".git")).unwrap();
+        assert_eq!(
+            resolve_git_worktree_probe(&orca_normal_git.to_string_lossy()),
+            WorktreeGitProbe::OtherGitBoundary
+        );
+        assert!(
+            matcher.match_cwd(Some(&orca_normal_git.to_string_lossy())).is_none(),
+            "independent normal .git repo under orca/workspaces/alpha must NOT fall back to alpha"
+        );
+
+        let orca_submod = temp
+            .path()
+            .join("orca")
+            .join("workspaces")
+            .join("alpha")
+            .join("submod-wt");
+        fs::create_dir_all(&orca_submod).unwrap();
+        fs::write(
+            orca_submod.join(".git"),
+            "gitdir: ../../../../other/.git/modules/sub\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_git_worktree_probe(&orca_submod.to_string_lossy()),
+            WorktreeGitProbe::OtherGitBoundary
+        );
+        assert!(
+            matcher.match_cwd(Some(&orca_submod.to_string_lossy())).is_none(),
+            "submodule .git/modules/... pointer under orca/workspaces/alpha must NOT fall back to alpha"
+        );
+
+        // 4. Drive-relative path (`C:relative`) must never resolve against process cwd or match
+        let rel_wt = temp.path().join("drive-rel-wt");
+        fs::create_dir_all(&rel_wt).unwrap();
+        fs::write(rel_wt.join(".git"), "gitdir: C:relative/.git/worktrees/x\n").unwrap();
+        assert_eq!(parse_git_worktree_main_repo_dir(&rel_wt), None);
+        assert_eq!(
+            resolve_git_worktree_probe("C:relative\\sub"),
+            WorktreeGitProbe::OtherGitBoundary
+        );
+
+        // 5. 10,000 repeated lookups within TTL perform only 1 disk probe; advancing mock clock re-probes
+        let hot_wt = temp.path().join("hot-wt");
+        fs::create_dir_all(alpha_repo.join(".git").join("worktrees").join("hot-wt")).unwrap();
+        fs::create_dir_all(&hot_wt).unwrap();
+        fs::write(
+            hot_wt.join(".git"),
+            format!("gitdir: {}\n", alpha_repo.join(".git").join("worktrees").join("hot-wt").display()),
+        )
+        .unwrap();
+        let hot_str = hot_wt.to_string_lossy().to_string();
+        evict_git_worktree_main_repo_cache_entry(&hot_str);
+        let p0 = test_disk_probes_for_key(&hot_str);
+        for _ in 0..10_000 {
+            assert!(resolve_git_worktree_main_repo(&hot_str).is_some());
+        }
+        let p1 = test_disk_probes_for_key(&hot_str);
+        assert_eq!(p1 - p0, 1, "10,000 hits within TTL must only probe disk once");
+
+        // Advance injectable thread-local clock beyond TTL -> re-probes once
+        TEST_CLOCK_OFFSET_MS.with(|c| c.set(c.get() + 6_000));
+        assert!(resolve_git_worktree_main_repo(&hot_str).is_some());
+        let p2 = test_disk_probes_for_key(&hot_str);
+        assert_eq!(p2 - p1, 1, "expired entry must re-probe disk once");
+
+        // 6. Bounded LRU eviction (>1,024 distinct keys does NOT clear entire cache; hot key survives!)
+        for i in 0..1_030 {
+            let synthetic = temp.path().join(format!("synthetic_missing_{i}"));
+            let _ = resolve_git_worktree_probe(&synthetic.to_string_lossy());
+            if i % 200 == 0 {
+                // Keep `hot_str` recently used
+                let _ = resolve_git_worktree_probe(&hot_str);
+            }
+        }
+        let cache_len = worktree_main_repo_cache().lock().unwrap().entries.len();
+        assert!(
+            cache_len <= WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES && cache_len >= 1_000,
+            "cache must evict boundedly via LRU instead of clearing all entries, got len={cache_len}"
+        );
+        let p3 = test_disk_probes_for_key(&hot_str);
+        assert!(resolve_git_worktree_main_repo(&hot_str).is_some());
+        assert_eq!(
+            test_disk_probes_for_key(&hot_str),
+            p3,
+            "recently accessed hot key must survive 1,030-key bounded LRU eviction"
+        );
+        TEST_CLOCK_OFFSET_MS.with(|c| c.set(0));
+
+        // 7. Concurrent cold queries for the same uncached key share a single probe (single-flight)
+        let sf_dir = temp.path().join("single-flight-cold");
+        fs::create_dir_all(&sf_dir).unwrap();
+        let sf_str = sf_dir.to_string_lossy().to_string();
+        evict_git_worktree_main_repo_cache_entry(&sf_str);
+        let p_sf0 = test_disk_probes_for_key(&sf_str);
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let b = Arc::clone(&barrier);
+            let s = sf_str.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                resolve_git_worktree_probe(&s)
+            }));
+        }
+        for h in handles {
+            assert_eq!(h.join().unwrap(), WorktreeGitProbe::NoGitBoundary);
+        }
+        let p_sf1 = test_disk_probes_for_key(&sf_str);
+        assert!(
+            p_sf1 - p_sf0 <= 2,
+            "concurrent cold probes for same key should coalesce via single-flight (got {})",
+            p_sf1 - p_sf0
+        );
     }
 }

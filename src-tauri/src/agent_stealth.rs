@@ -1,22 +1,15 @@
 use crate::claude_config::write_json_atomically_with_backup;
 use crate::models::{normalize_display_path, path_key};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static STEALTH_OP_LOCK: Mutex<()> = Mutex::new(());
 
@@ -372,46 +365,452 @@ fn is_pid_alive(_pid: u32) -> bool {
     false
 }
 
-fn terminate_pids_and_wait(pids: &[u32], timeout: Duration) {
-    let self_pid = std::process::id();
-    let targets: Vec<u32> = pids
-        .iter()
-        .copied()
-        .filter(|&p| p != 0 && p != self_pid && is_pid_alive(p))
-        .collect();
-    if targets.is_empty() {
-        return;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProcessIdentity {
+    pid: u32,
+    created_at_ms: i64,
+    image_name: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PidOwnershipEvidence {
+    /// Explicit `startedAt` / `createdAt` from `roster.json` or `sessions/<pid>.json` (Unix ms).
+    started_at_ms: Option<i64>,
+    /// File modification time of `roster.json` or `sessions/<pid>.json` (Unix ms) as upper bound.
+    record_mtime_ms: Option<i64>,
+}
+
+trait ProcessControl {
+    fn inspect_process(&self, pid: u32) -> Option<ProcessIdentity>;
+    fn terminate_verified(&self, expected: &ProcessIdentity, timeout: Duration) -> Result<(), String>;
+}
+
+struct OsProcessControl;
+
+#[cfg(windows)]
+mod win_proc {
+    use super::ProcessIdentity;
+    use std::ffi::c_void;
+    use std::path::Path;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const PROCESS_SYNCHRONIZE: u32 = 0x0010_0000;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    const WAIT_OBJECT_0: u32 = 0;
+    const FILETIME_UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+
+    #[repr(C)]
+    #[derive(Default, Copy, Clone)]
+    struct FileTime {
+        low_date_time: u32,
+        high_date_time: u32,
     }
 
-    #[cfg(windows)]
-    {
-        for pid in &targets {
-            let _ = Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
+        fn GetExitCodeProcess(handle: *mut c_void, exit_code: *mut u32) -> i32;
+        fn GetProcessTimes(
+            handle: *mut c_void,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+        fn QueryFullProcessImageNameW(
+            handle: *mut c_void,
+            flags: u32,
+            exe_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn TerminateProcess(handle: *mut c_void, exit_code: u32) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    unsafe fn inspect_handle(handle: *mut c_void, pid: u32) -> Option<ProcessIdentity> {
+        let mut exit_code: u32 = 0;
+        if GetExitCodeProcess(handle, &mut exit_code) == 0 || exit_code != STILL_ACTIVE {
+            return None;
         }
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            if targets.iter().all(|&p| !is_pid_alive(p)) {
-                // Give Windows kernel & daemon a brief beat to release open handles on state.json
-                thread::sleep(Duration::from_millis(120));
-                break;
+        let mut creation = FileTime::default();
+        let mut exit_t = FileTime::default();
+        let mut kernel_t = FileTime::default();
+        let mut user_t = FileTime::default();
+        if GetProcessTimes(handle, &mut creation, &mut exit_t, &mut kernel_t, &mut user_t) == 0 {
+            return None;
+        }
+        let ticks = ((creation.high_date_time as u64) << 32) | (creation.low_date_time as u64);
+        if ticks < FILETIME_UNIX_EPOCH_TICKS {
+            return None;
+        }
+        let created_at_ms = ((ticks - FILETIME_UNIX_EPOCH_TICKS) / 10_000) as i64;
+
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        if QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) == 0 || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        let image_name = Path::new(&full)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if image_name.is_empty() {
+            return None;
+        }
+        Some(ProcessIdentity {
+            pid,
+            created_at_ms,
+            image_name,
+        })
+    }
+
+    pub fn inspect(pid: u32) -> Option<ProcessIdentity> {
+        if pid == 0 {
+            return None;
+        }
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return None;
             }
-            thread::sleep(Duration::from_millis(80));
+            let res = inspect_handle(handle, pid);
+            CloseHandle(handle);
+            res
         }
     }
+
+    pub fn terminate_verified(expected: &ProcessIdentity, timeout: Duration) -> Result<(), String> {
+        unsafe {
+            let handle = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+                0,
+                expected.pid,
+            );
+            if handle.is_null() {
+                return Err(format!("无法打开进程句柄 PID {}", expected.pid));
+            }
+            let live = inspect_handle(handle, expected.pid);
+            let Some(actual) = live else {
+                CloseHandle(handle);
+                return Ok(());
+            };
+            if actual.created_at_ms != expected.created_at_ms
+                || actual.image_name != expected.image_name
+            {
+                CloseHandle(handle);
+                return Err(format!(
+                    "PID {} 身份在终止前发生变化（疑似 PID 复用: {}），已中止",
+                    expected.pid, actual.image_name
+                ));
+            }
+            let ok = TerminateProcess(handle, 1);
+            if ok == 0 {
+                CloseHandle(handle);
+                return Err(format!("终止已核验进程 PID {} 失败", expected.pid));
+            }
+            let wait_ms = timeout.as_millis().min(5000) as u32;
+            let waited = WaitForSingleObject(handle, wait_ms);
+            CloseHandle(handle);
+            if waited == WAIT_OBJECT_0 {
+                thread::sleep(Duration::from_millis(120));
+                Ok(())
+            } else {
+                let deadline = Instant::now() + Duration::from_millis(200);
+                while Instant::now() < deadline {
+                    if inspect(expected.pid)
+                        .is_none_or(|cur| cur.created_at_ms != expected.created_at_ms)
+                    {
+                        return Ok(());
+                    }
+                    thread::sleep(Duration::from_millis(40));
+                }
+                Err(format!("等待进程 PID {} 退出超时", expected.pid))
+            }
+        }
+    }
+}
+
+impl ProcessControl for OsProcessControl {
+    fn inspect_process(&self, pid: u32) -> Option<ProcessIdentity> {
+        #[cfg(windows)]
+        {
+            win_proc::inspect(pid)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = pid;
+            None
+        }
+    }
+
+    fn terminate_verified(&self, expected: &ProcessIdentity, timeout: Duration) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            win_proc::terminate_verified(expected, timeout)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (expected, timeout);
+            Err("当前平台不支持校验后终止进程".to_string())
+        }
+    }
+}
+
+fn is_claude_runtime_image(image_name: &str) -> bool {
+    matches!(
+        image_name.to_ascii_lowercase().as_str(),
+        "claude.exe" | "claude" | "node.exe" | "node" | "bun.exe" | "bun"
+    )
+}
+
+fn parse_timestamp_to_ms(val: &Value) -> Option<i64> {
+    if let Some(n) = val.as_i64() {
+        // Distinguish seconds vs milliseconds
+        return Some(if n < 10_000_000_000 { n * 1000 } else { n });
+    }
+    if let Some(s) = val.as_str() {
+        if let Ok(dt) = DateTime::parse_from_rfc3339(s.trim()) {
+            return Some(dt.timestamp_millis());
+        }
+    }
+    None
+}
+
+fn file_mtime_ms(path: &Path) -> Option<i64> {
+    fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as i64)
+}
+
+/// Verifies whether `pid` currently belongs to a Claude runtime process consistent with the
+/// recorded session metadata (image name + process creation time bounds).
+fn verify_pid_for_termination<P: ProcessControl>(
+    ctrl: &P,
+    pid: u32,
+    evidence: Option<&PidOwnershipEvidence>,
+    state_created_at_ms: Option<i64>,
+) -> Result<Option<ProcessIdentity>, String> {
+    if pid == 0 || pid == std::process::id() {
+        return Ok(None);
+    }
+    let Some(ident) = ctrl.inspect_process(pid) else {
+        return Ok(None);
+    };
+    if !is_claude_runtime_image(&ident.image_name) {
+        return Err(format!(
+            "PID {pid} 当前程序为 {}（非 Claude 运行时，疑似 PID 复用），已跳过终止",
+            ident.image_name
+        ));
+    }
+    let Some(ev) = evidence else {
+        return Err(format!("PID {pid} 缺少归属时间依据，无法确认身份，已跳过终止"));
+    };
+    if let Some(started) = ev.started_at_ms {
+        if (ident.created_at_ms - started).abs() > 30_000 {
+            return Err(format!(
+                "PID {pid} 启动时间与会话记录不匹配（疑似 PID 复用），已跳过终止"
+            ));
+        }
+        return Ok(Some(ident));
+    }
+    if let Some(mtime) = ev.record_mtime_ms {
+        if ident.created_at_ms > mtime + 15_000 {
+            return Err(format!(
+                "PID {pid} 启动时间晚于会话登记文件（疑似 PID 复用），已跳过终止"
+            ));
+        }
+        if let Some(state_created) = state_created_at_ms {
+            if ident.created_at_ms < state_created - 60_000 {
+                return Err(format!(
+                    "PID {pid} 启动时间早于任务创建时间（疑似 PID 复用），已跳过终止"
+                ));
+            }
+        }
+        return Ok(Some(ident));
+    }
+    Err(format!("PID {pid} 缺少可核验时间戳，已跳过终止"))
+}
+
+fn terminate_verified_pids_with<P: ProcessControl>(
+    ctrl: &P,
+    pids: &[u32],
+    evidence_by_pid: &HashMap<u32, PidOwnershipEvidence>,
+    state_created_at_ms: Option<i64>,
+    timeout: Duration,
+) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for &pid in pids {
+        match verify_pid_for_termination(ctrl, pid, evidence_by_pid.get(&pid), state_created_at_ms) {
+            Ok(Some(ident)) => {
+                if let Err(e) = ctrl.terminate_verified(&ident, timeout) {
+                    errors.push(e);
+                }
+            }
+            Ok(None) => {}
+            Err(reason) => errors.push(reason),
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("；"))
+    }
+}
+
+/// Cross-process exclusive file lock guarding stealth manifest/vault mutations between GUI & CLI.
+struct StealthFileLock {
+    #[cfg(windows)]
+    file: fs::File,
     #[cfg(not(windows))]
-    {
-        let _ = (targets, timeout);
+    _file: fs::File,
+}
+
+#[cfg(windows)]
+impl StealthFileLock {
+    fn acquire(vault_dir: &Path) -> Result<Self, String> {
+        use std::os::windows::io::AsRawHandle;
+        const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
+        #[repr(C)]
+        struct Overlapped {
+            internal: usize,
+            internal_high: usize,
+            offset: u32,
+            offset_high: u32,
+            event: *mut std::ffi::c_void,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn LockFileEx(
+                file: *mut std::ffi::c_void,
+                flags: u32,
+                reserved: u32,
+                low: u32,
+                high: u32,
+                overlapped: *mut Overlapped,
+            ) -> i32;
+        }
+        fs::create_dir_all(vault_dir).map_err(|e| format!("创建隐身保险箱目录失败: {e}"))?;
+        let lock_path = vault_dir.join(".stealth.lock");
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|e| format!("打开隐身跨进程锁失败: {e}"))?;
+        let mut ov = Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: 0,
+            offset_high: 0,
+            event: std::ptr::null_mut(),
+        };
+        let ok = unsafe {
+            LockFileEx(
+                file.as_raw_handle(),
+                LOCKFILE_EXCLUSIVE_LOCK,
+                0,
+                1,
+                0,
+                &mut ov,
+            )
+        };
+        if ok == 0 {
+            return Err("获取隐身跨进程文件锁失败".to_string());
+        }
+        Ok(Self { file })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for StealthFileLock {
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+        #[repr(C)]
+        struct Overlapped {
+            internal: usize,
+            internal_high: usize,
+            offset: u32,
+            offset_high: u32,
+            event: *mut std::ffi::c_void,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn UnlockFileEx(
+                file: *mut std::ffi::c_void,
+                reserved: u32,
+                low: u32,
+                high: u32,
+                overlapped: *mut Overlapped,
+            ) -> i32;
+        }
+        let mut ov = Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: 0,
+            offset_high: 0,
+            event: std::ptr::null_mut(),
+        };
+        unsafe {
+            let _ = UnlockFileEx(self.file.as_raw_handle(), 0, 1, 0, &mut ov);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+impl StealthFileLock {
+    fn acquire(vault_dir: &Path) -> Result<Self, String> {
+        fs::create_dir_all(vault_dir).map_err(|e| format!("创建隐身保险箱目录失败: {e}"))?;
+        let lock_path = vault_dir.join(".stealth.lock");
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|e| format!("打开隐身跨进程锁失败: {e}"))?;
+        Ok(Self { _file: file })
+    }
+}
+
+fn acquire_stealth_write_lock(
+    paths: &StealthPaths,
+) -> Result<(std::sync::MutexGuard<'static, ()>, StealthFileLock), String> {
+    let mem_guard = STEALTH_OP_LOCK
+        .lock()
+        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let file_lock = StealthFileLock::acquire(&paths.vault_dir)?;
+    Ok((mem_guard, file_lock))
+}
+
+/// Strictly distinguishes missing manifest (`Ok(default)`) from unreadable or corrupted
+/// manifest (`Err`), preventing silent reset of `was_pinned`, `was_live`, notes, or protections.
+fn load_manifest_checked(paths: &StealthPaths) -> Result<StealthManifest, String> {
+    match fs::read_to_string(&paths.manifest_file) {
+        Ok(raw) => serde_json::from_str::<StealthManifest>(&raw).map_err(|e| {
+            format!(
+                "隐身清单 {} 格式损坏，已保留原文件未覆盖: {e}",
+                paths.manifest_file.display()
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StealthManifest::default()),
+        Err(e) => Err(format!(
+            "读取隐身清单 {} 失败: {e}",
+            paths.manifest_file.display()
+        )),
     }
 }
 
 fn load_manifest(paths: &StealthPaths) -> StealthManifest {
-    let Ok(raw) = fs::read_to_string(&paths.manifest_file) else {
-        return StealthManifest::default();
-    };
-    serde_json::from_str::<StealthManifest>(&raw).unwrap_or_default()
+    load_manifest_checked(paths).unwrap_or_default()
 }
 
 fn save_manifest(paths: &StealthPaths, manifest: &StealthManifest) -> Result<(), String> {
@@ -997,11 +1396,71 @@ fn reconcile_manifest_with_vault(paths: &StealthPaths, manifest: &mut StealthMan
     changed
 }
 
-pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentStealthOverview, String> {
-    let mut manifest = load_manifest(paths);
-    if reconcile_manifest_with_vault(paths, &mut manifest) {
-        let _ = save_manifest(paths, &manifest);
+fn collect_live_pid_evidence(paths: &StealthPaths) -> HashMap<u32, PidOwnershipEvidence> {
+    let mut out: HashMap<u32, PidOwnershipEvidence> = HashMap::new();
+
+    if let Ok(raw) = fs::read_to_string(&paths.roster_file) {
+        let roster_mtime = file_mtime_ms(&paths.roster_file);
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let Some(workers) = val.get("workers").and_then(|v| v.as_object()) {
+                for w in workers.values() {
+                    if let Some(pid) = w.get("pid").and_then(|v| v.as_u64()).map(|n| n as u32) {
+                        let started = w
+                            .get("startedAt")
+                            .or_else(|| w.get("createdAt"))
+                            .and_then(parse_timestamp_to_ms);
+                        let entry = out.entry(pid).or_default();
+                        if entry.started_at_ms.is_none() {
+                            entry.started_at_ms = started;
+                        }
+                        if entry.record_mtime_ms.is_none() {
+                            entry.record_mtime_ms = roster_mtime;
+                        }
+                    }
+                }
+            }
+        }
     }
+
+    if let Ok(entries) = fs::read_dir(&paths.sessions_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&p) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let Some(pid) = val.get("pid").and_then(|v| v.as_u64()).map(|n| n as u32) else {
+                continue;
+            };
+            let started = val
+                .get("startedAt")
+                .or_else(|| val.get("createdAt"))
+                .and_then(parse_timestamp_to_ms);
+            let mtime = file_mtime_ms(&p);
+            let ev = out.entry(pid).or_default();
+            if started.is_some() {
+                ev.started_at_ms = started;
+            }
+            if mtime.is_some() {
+                ev.record_mtime_ms = mtime;
+            }
+        }
+    }
+
+    out
+}
+
+/// Strictly read-only inspection of Claude Agent stealth state.
+/// Reconciles vault folders ONLY in memory; never creates directories, never acquires write locks,
+/// and never overwrites a missing or corrupted `manifest.json`.
+pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentStealthOverview, String> {
+    let mut manifest = load_manifest_checked(paths)?;
+    reconcile_manifest_with_vault(paths, &mut manifest);
 
     let pins_vec = load_pins(paths);
     let pins_set: HashSet<String> = pins_vec.into_iter().collect();
@@ -1748,10 +2207,8 @@ pub fn update_stealth_config_at(
     paths: &StealthPaths,
     input: UpdateStealthConfigInput,
 ) -> Result<AgentStealthOverview, String> {
-    let _guard = STEALTH_OP_LOCK
-        .lock()
-        .map_err(|_| "获取隐身操作锁失败".to_string())?;
-    let mut manifest = load_manifest(paths);
+    let _guard = acquire_stealth_write_lock(paths)?;
+    let mut manifest = load_manifest_checked(paths)?;
 
     if let Some(pin) = input.pin_on_restore {
         manifest.pin_on_restore = pin;
@@ -2019,10 +2476,8 @@ pub fn set_agent_session_protection_at(
     ids: &[String],
     protect: bool,
 ) -> Result<AgentStealthOverview, String> {
-    let guard = STEALTH_OP_LOCK
-        .lock()
-        .map_err(|_| "获取隐身操作锁失败".to_string())?;
-    let mut manifest = load_manifest(paths);
+    let guard = acquire_stealth_write_lock(paths)?;
+    let mut manifest = load_manifest_checked(paths)?;
     for id in ids {
         validate_job_id(id)?;
         if !paths.jobs_dir.join(id).is_dir() && !paths.vault_dir.join(id).is_dir() {
@@ -2070,15 +2525,14 @@ fn hide_agent_sessions_with_policy(
     by_global_toggle: bool,
     skip_all_live: bool,
 ) -> Result<StealthActionReport, String> {
-    let _guard = STEALTH_OP_LOCK
-        .lock()
-        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let _guard = acquire_stealth_write_lock(paths)?;
 
-    let mut manifest = load_manifest(paths);
+    let mut manifest = load_manifest_checked(paths)?;
     reconcile_manifest_with_vault(paths, &mut manifest);
     let mut pins = load_pins_for_update(paths)?;
     let (by_job_id, by_session_id, status_by_job, status_by_sid) =
         collect_live_sessions_unified(paths);
+    let pid_evidence = collect_live_pid_evidence(paths);
     let protected_paths: HashSet<String> = manifest
         .protected_project_paths
         .iter()
@@ -2164,11 +2618,30 @@ fn hide_agent_sessions_with_policy(
         }
 
         if is_live {
-            // Prefer graceful `claude stop <id>` before falling back to PID termination
-            let _ = crate::actions::stop_claude_job_quietly(id, raw.cwd.as_deref());
+            // Prefer graceful `claude stop <id>` before falling back to identity-verified termination.
+            let stop_res = crate::actions::stop_claude_job_quietly(id, raw.cwd.as_deref());
             std::thread::sleep(Duration::from_millis(300));
-            if pids.iter().any(|&pid| is_pid_alive(pid)) {
-                terminate_pids_and_wait(&pids, Duration::from_millis(2500));
+            let remaining: Vec<u32> = pids.iter().copied().filter(|&pid| is_pid_alive(pid)).collect();
+            if !remaining.is_empty() {
+                let state_created_ms = raw
+                    .created_at
+                    .as_deref()
+                    .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
+                    .map(|dt| dt.timestamp_millis());
+                if let Err(reason) = terminate_verified_pids_with(
+                    &OsProcessControl,
+                    &remaining,
+                    &pid_evidence,
+                    state_created_ms,
+                    Duration::from_millis(2500),
+                ) {
+                    let stop_note = match stop_res {
+                        Ok(()) => String::new(),
+                        Err(e) => format!("（优雅停止失败: {e}）"),
+                    };
+                    failed.push(format!("{id}: {reason}{stop_note}"));
+                    continue;
+                }
             }
         }
 
@@ -2243,11 +2716,9 @@ pub fn restore_agent_sessions_at(
     ids: &[String],
     pin_after: Option<bool>,
 ) -> Result<StealthActionReport, String> {
-    let _guard = STEALTH_OP_LOCK
-        .lock()
-        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let _guard = acquire_stealth_write_lock(paths)?;
 
-    let mut manifest = load_manifest(paths);
+    let mut manifest = load_manifest_checked(paths)?;
     reconcile_manifest_with_vault(paths, &mut manifest);
     let mut pins = load_pins_for_update(paths)?;
     let should_pin_default = pin_after.unwrap_or(manifest.pin_on_restore);
@@ -2915,10 +3386,8 @@ pub fn set_session_note_at(
     note: &str,
 ) -> Result<AgentStealthOverview, String> {
     validate_job_id(id)?;
-    let _guard = STEALTH_OP_LOCK
-        .lock()
-        .map_err(|_| "获取隐身操作锁失败".to_string())?;
-    let mut manifest = load_manifest(paths);
+    let _guard = acquire_stealth_write_lock(paths)?;
+    let mut manifest = load_manifest_checked(paths)?;
     let clean: String = note.trim().chars().take(120).collect();
     if clean.is_empty() {
         manifest.session_notes.remove(id);
@@ -2943,10 +3412,8 @@ pub fn prune_hidden_vault_at(
 ) -> Result<(usize, AgentStealthOverview), String> {
     let days = older_than_days.clamp(1, 3650) as i64;
     let cutoff_ts = Utc::now().timestamp() - days * 86400;
-    let _guard = STEALTH_OP_LOCK
-        .lock()
-        .map_err(|_| "获取隐身操作锁失败".to_string())?;
-    let mut manifest = load_manifest(paths);
+    let _guard = acquire_stealth_write_lock(paths)?;
+    let mut manifest = load_manifest_checked(paths)?;
     reconcile_manifest_with_vault(paths, &mut manifest);
 
     let protected_sessions: HashSet<String> = manifest
@@ -3010,10 +3477,8 @@ pub fn batch_add_protected_projects_at(
     paths: &StealthPaths,
     project_paths: &[String],
 ) -> Result<(usize, AgentStealthOverview), String> {
-    let _guard = STEALTH_OP_LOCK
-        .lock()
-        .map_err(|_| "获取隐身操作锁失败".to_string())?;
-    let mut manifest = load_manifest(paths);
+    let _guard = acquire_stealth_write_lock(paths)?;
+    let mut manifest = load_manifest_checked(paths)?;
     let mut existing_keys: HashSet<String> = manifest
         .protected_project_paths
         .iter()
@@ -3216,10 +3681,8 @@ pub fn toggle_global_stealth_at(paths: &StealthPaths) -> Result<StealthActionRep
     if !global_hidden_ids.is_empty() {
         let mut report = restore_agent_sessions_at(paths, &global_hidden_ids, None)?;
         // Ensure stealth_active is cleared after explicit global restore
-        let _guard = STEALTH_OP_LOCK
-            .lock()
-            .map_err(|_| "获取隐身操作锁失败".to_string())?;
-        let mut m = load_manifest(paths);
+        let _guard = acquire_stealth_write_lock(paths)?;
+        let mut m = load_manifest_checked(paths)?;
         if m.stealth_active {
             m.stealth_active = false;
             save_manifest(paths, &m)?;
@@ -5271,6 +5734,153 @@ mod tests {
         .map(|a| a.id)
         .collect();
         assert_eq!(skip_all_ids, vec!["standby_only", "unmanaged_only"]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn p1_04_process_identity_blocks_reused_pid_and_verifies_claude_runtime() {
+        struct FakeProc {
+            procs: HashMap<u32, ProcessIdentity>,
+            terminated: Mutex<Vec<ProcessIdentity>>,
+        }
+        impl ProcessControl for FakeProc {
+            fn inspect_process(&self, pid: u32) -> Option<ProcessIdentity> {
+                self.procs.get(&pid).cloned()
+            }
+            fn terminate_verified(
+                &self,
+                expected: &ProcessIdentity,
+                _timeout: Duration,
+            ) -> Result<(), String> {
+                self.terminated.lock().unwrap().push(expected.clone());
+                Ok(())
+            }
+        }
+
+        let mut procs = HashMap::new();
+        // PID 1001: reused by unrelated desktop app (notepad.exe)
+        procs.insert(
+            1001,
+            ProcessIdentity {
+                pid: 1001,
+                created_at_ms: 1_700_000_000_000,
+                image_name: "notepad.exe".into(),
+            },
+        );
+        // PID 1002: same runtime image (node.exe), but started much later than session record (reused PID)
+        procs.insert(
+            1002,
+            ProcessIdentity {
+                pid: 1002,
+                created_at_ms: 1_700_000_500_000,
+                image_name: "node.exe".into(),
+            },
+        );
+        // PID 1003: genuine matching claude.exe within start-time tolerance
+        procs.insert(
+            1003,
+            ProcessIdentity {
+                pid: 1003,
+                created_at_ms: 1_700_000_002_000,
+                image_name: "claude.exe".into(),
+            },
+        );
+        // PID 1004: node.exe with no timestamp evidence at all -> must NOT be terminated
+        procs.insert(
+            1004,
+            ProcessIdentity {
+                pid: 1004,
+                created_at_ms: 1_700_000_002_000,
+                image_name: "node.exe".into(),
+            },
+        );
+
+        let fake = FakeProc {
+            procs,
+            terminated: Mutex::new(Vec::new()),
+        };
+        let mut evidence = HashMap::new();
+        evidence.insert(
+            1001,
+            PidOwnershipEvidence {
+                started_at_ms: Some(1_700_000_000_000),
+                record_mtime_ms: Some(1_700_000_001_000),
+            },
+        );
+        evidence.insert(
+            1002,
+            PidOwnershipEvidence {
+                started_at_ms: Some(1_700_000_000_000),
+                record_mtime_ms: Some(1_700_000_001_000),
+            },
+        );
+        evidence.insert(
+            1003,
+            PidOwnershipEvidence {
+                started_at_ms: Some(1_700_000_000_000),
+                record_mtime_ms: Some(1_700_000_005_000),
+            },
+        );
+
+        let err_non_claude =
+            terminate_verified_pids_with(&fake, &[1001], &evidence, None, Duration::from_millis(50));
+        assert!(err_non_claude.is_err());
+        assert!(err_non_claude.unwrap_err().contains("notepad.exe"));
+
+        let err_reused_time =
+            terminate_verified_pids_with(&fake, &[1002], &evidence, None, Duration::from_millis(50));
+        assert!(err_reused_time.is_err());
+        assert!(err_reused_time.unwrap_err().contains("疑似 PID 复用"));
+
+        let err_no_ev =
+            terminate_verified_pids_with(&fake, &[1004], &evidence, None, Duration::from_millis(50));
+        assert!(err_no_ev.is_err());
+        assert!(fake.terminated.lock().unwrap().is_empty());
+
+        let ok_res =
+            terminate_verified_pids_with(&fake, &[1003], &evidence, None, Duration::from_millis(50));
+        assert!(ok_res.is_ok());
+        let killed = fake.terminated.lock().unwrap();
+        assert_eq!(killed.len(), 1);
+        assert_eq!(killed[0].pid, 1003);
+        assert_eq!(killed[0].image_name, "claude.exe");
+    }
+
+    #[test]
+    fn p1_05_read_only_inspect_never_overwrites_missing_or_corrupt_manifest() {
+        let (root, paths) = make_temp_claude_env();
+
+        // 1. Orphan vault folder with NO manifest.json: read-only inspect returns in-memory view
+        //    and MUST NOT create manifest.json on disk.
+        let orphan_dir = paths.vault_dir.join("dead1234");
+        fs::create_dir_all(&orphan_dir).unwrap();
+        fs::write(
+            orphan_dir.join("state.json"),
+            r#"{"state":"stopped","name":"孤儿只读","cwd":"E:\\code\\Ro"}"#,
+        )
+        .unwrap();
+        let ov = inspect_agent_stealth_state_at(&paths).unwrap();
+        assert_eq!(ov.hidden_count, 1);
+        assert!(
+            !paths.manifest_file.exists(),
+            "read-only inspect must never create manifest.json on disk"
+        );
+
+        // 2. Corrupted manifest.json with orphan folder: inspect AND mutations must return Err
+        //    and preserve the corrupted manifest byte-for-byte without resetting flags/notes/protections.
+        let corrupt = "{corrupt-manifest-bytes";
+        fs::write(&paths.manifest_file, corrupt).unwrap();
+        assert!(inspect_agent_stealth_state_at(&paths).is_err());
+        assert_eq!(fs::read_to_string(&paths.manifest_file).unwrap(), corrupt);
+
+        write_job(&paths, "cafe5678", "可见任务", r"E:\code\Ro", "done");
+        assert!(hide_agent_sessions_at(&paths, &["cafe5678".into()], false, false).is_err());
+        assert_eq!(
+            fs::read_to_string(&paths.manifest_file).unwrap(),
+            corrupt,
+            "mutating hide must never overwrite corrupted manifest.json with empty defaults"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

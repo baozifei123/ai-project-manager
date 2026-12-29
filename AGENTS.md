@@ -23,5 +23,5 @@ Windows 优先、纯本地的 AI 编程项目总控台：Tauri v2 + Rust + SQLit
 
 ## 按需参考
 
-- 改四引擎配置路径、T3 同步防震荡、Worktree 清理、ULTE 锁序/缓存失效或打包 manifest 时：先读 [`docs/AGENT_REFERENCE.md`](docs/AGENT_REFERENCE.md)
+- 改五引擎配置路径、T3 同步防震荡、Worktree 清理、ULTE 锁序/缓存失效或打包 manifest 时：先读 [`docs/AGENT_REFERENCE.md`](docs/AGENT_REFERENCE.md)
 - 领域术语查 [`GLOSSARY.md`](GLOSSARY.md)；架构决策见 [`docs/adr/`](docs/adr/)

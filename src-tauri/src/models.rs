@@ -2088,6 +2088,8 @@ pub struct BackupPayload {
     #[serde(default)]
     pub agy_archived_sessions: Vec<crate::archive::AgyArchive>,
     #[serde(default)]
+    pub orca_archived_sessions: Vec<crate::archive::OrcaArchive>,
+    #[serde(default)]
     pub archive_settings: std::collections::BTreeMap<String, String>,
     pub version: u32,
     pub exported_at: String,
@@ -2111,6 +2113,31 @@ pub struct BackupPayload {
     pub showcase_milestones: Vec<ShowcaseMilestoneRecord>,
     #[serde(default)]
     pub bookmarks: Vec<BookmarkRecord>,
+}
+
+impl BackupPayload {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != 1 {
+            return Err(format!("不支持的备份版本: {}", self.version));
+        }
+        let mut ids = std::collections::HashSet::new();
+        let mut paths = std::collections::HashSet::new();
+        for p in &self.projects {
+            if p.id.trim().is_empty() || p.path.trim().is_empty()
+                || !ids.insert(&p.id) || !paths.insert(path_key(&p.path))
+            {
+                return Err(format!("项目 ID 或路径为空或重复: {}", p.path));
+            }
+        }
+        for id in self.progress_entries.iter().map(|p| &p.project_id)
+            .chain(self.change_items.iter().map(|c| &c.project_id))
+        {
+            if !ids.contains(id) {
+                return Err(format!("备份引用了不存在的项目: {id}"));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2489,7 +2516,16 @@ pub fn normalize_display_path(raw: &str) -> String {
 }
 
 pub fn path_key(raw: &str) -> String {
-    normalize_display_path(raw).to_lowercase()
+    let key = normalize_display_path(raw).to_lowercase();
+    if let Some(unc) = key.strip_prefix(r"\\?\unc\") {
+        return format!(r"\\{unc}");
+    }
+    if let Some(drive) = key.strip_prefix(r"\\?\") {
+        if drive.as_bytes().get(1) == Some(&b':') {
+            return normalize_display_path(drive);
+        }
+    }
+    key
 }
 
 

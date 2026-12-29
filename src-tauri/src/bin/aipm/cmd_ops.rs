@@ -110,6 +110,7 @@ pub fn handle_backup(
             let payload: BackupPayload =
                 serde_json::from_str(&raw).map_err(|e| format!("解析备份 JSON 失败: {e}"))?;
 
+            payload.validate()?;
             let counts = json!({
                 "projects": payload.projects.len(),
                 "changeItems": payload.change_items.len(),
@@ -145,11 +146,12 @@ pub fn handle_backup(
             let proj_n = payload.projects.len();
             let change_n = payload.change_items.len();
             let prog_n = payload.progress_entries.len();
-            db.import_backup(payload)?;
+            let safety = backup_snapshots::restore_payload(db, db_path, payload)?;
 
             let val = json!({
                 "ok": true,
                 "action": "import",
+                "safetySnapshot": safety,
                 "path": in_path,
                 "counts": counts,
             });
@@ -279,6 +281,22 @@ pub fn handle_batch(
             "未知 batch 子命令：{sub}\n\n{}",
             module_help("batch")
         ));
+    }
+    for key in &args.bools {
+        if !matches!(key.as_str(), "dry-run" | "json") {
+            return Err(format!("未知选项或缺少值 --{key}"));
+        }
+    }
+    for (key, values) in &args.flags {
+        if !matches!(key.as_str(), "projects" | "stage" | "group" | "cmd" | "command"
+            | "timeout" | "concurrency" | "db" | "t3-home") {
+            return Err(format!("未知选项 --{key}"));
+        }
+        if matches!(key.as_str(), "projects" | "stage" | "group")
+            && values.iter().any(|v| v.split(',').any(|part| part.trim().is_empty()))
+        {
+            return Err(format!("筛选条件 --{key} 不能为空"));
+        }
     }
     let command = args
         .get("cmd")

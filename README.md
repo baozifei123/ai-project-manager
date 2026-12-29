@@ -12,9 +12,9 @@
 
 ## 简介
 
-当你同时用 **Claude Code、Antigravity (`agy`)、T3 Code、Codex CLI** 推进几十个本地项目时，常见痛点是：**项目散落各目录、跨引擎会话状态失联、T3 线程与 Worktree 堆积、Agent View 卡片爆满、缺乏按项目与赛道维度的 Token 与产出复盘**。
+当你同时用 **Claude Code、Antigravity (`agy`)、T3 Code、Codex CLI、Orca** 推进几十个本地项目时，常见痛点是：**项目散落各目录、跨引擎会话状态失联、T3/Orca 线程与 Worktree 堆积、Agent View 卡片爆满、缺乏按项目与赛道维度的 Token 与产出复盘**。
 
-**AI 项目管理器**是一个**纯本地、零云端上传**的 Windows 桌面总控台（配套共享核心库的无头命令行 `aipm`），把多项目观测、四引擎会话治理、贴边悬浮条监控、全局 Spotlight 检索、AI 资产配置、ULTE 本地遥测与多口径复盘排行收拢到一个轻量原生客户端中。
+**AI 项目管理器**是一个**纯本地、零云端上传**的 Windows 桌面总控台（配套共享核心库的无头命令行 `aipm`），把多项目观测、五引擎会话治理、贴边悬浮条监控、全局 Spotlight 检索、AI 资产配置、ULTE 本地遥测与多口径复盘排行收拢到一个轻量原生客户端中。
 
 ## 核心能力
 
@@ -25,18 +25,19 @@
 - **工程与交付健康度**：只读观测 Git 状态、AI Init（`CLAUDE.md` / `AGENTS.md`）滞后感知、CodeGraph 索引时效、三源版本一致性与交付产物就绪度。
 - **3 秒恢复与快捷动作**：按多引擎 + Git 统一活跃时间排序，支持一键续聊/直达线程、跨引擎上下文接力（Cross-Engine Relay）、会话沉淀进展日志（显式 Git 收尾，不静默提交）与快速打开编辑器/终端/目录。
 
-### 2. 四引擎会话中心与深度治理
-- **四引擎脉冲（Unified Radar）**：跨 Claude Code / T3 Code / Antigravity / Codex 汇聚运行中、待决策、限流（含 `resetAt` 提示）、失败与上下文红线会话，支持一键跳转或唤醒。
+### 2. 五引擎会话中心与深度治理
+- **五引擎脉冲（Unified Radar）**：跨 Claude Code / T3 Code / Antigravity / Codex / Orca 汇聚运行中、待决策、限流（含 `resetAt` 提示）、失败与上下文红线会话，支持一键跳转或唤醒。
 - **T3 Code 工作台**：只读投影 `~/.t3/userdata/statev2.sqlite`，通过官方 `t3` CLI + WebSocket RPC 执行项目归档、线程结算、Worktree 安全清理（默认移入回收站）与三方基线防震荡同步。
+- **Orca 工作台控制面**：严格遵循 [ADR-0006](docs/adr/0006-orca-cli-authoritative-protocol.md)，在线通过官方 `orca --json` CLI 执行状态巡检、项目幂等登记/可见性同步（`aipm orca sync`）与原生清理（`aipm orca cleanup`），离线回落 ULTE `telemetry_orca_sessions` 快照。
 - **Claude 隐身保险箱**：仅迁移 Agent View 卡片索引至 `~/.claude/jobs-stealth/`，绝不删除 `~/.claude/projects/*.jsonl` 真实对话历史；支持置顶保护、按规则智能隐身与一键恢复。
-- **Antigravity 与 Codex 会话面板**：支持四引擎全文会话检索、会话摘要提取与一键续聊。
+- **Antigravity 与 Codex 会话面板**：支持五引擎全文会话检索、会话摘要提取与一键续聊。
 
 ### 3. 贴边悬浮球与全局 Spotlight
 - **贴边悬浮球（`floating-ball`）**：独立置顶迷你窗，持续盯控多引擎运行中/待回复/限流/异常会话，点击直达对应线程或终端窗口。
 - **全局 Spotlight（`spotlight`）**：通过可配置全局快捷键（默认 `Alt+Space`）随时呼出，快速搜索项目、跨引擎会话并执行动作。
 
 ### 4. ULTE 本地遥测、复盘报告与多口径排行榜
-- **统一本地遥测引擎（ULTE）**：在同一 `data.db` 内增量索引 Git 提交、Claude JSONL、T3 线程、Codex/AGY 会话与 `cc-switch` 小时汇总，由 `notify` 文件监听驱动脏标记，避免重复全盘扫盘与 Git 子进程风暴。
+- **统一本地遥测引擎（ULTE）**：在同一 `data.db` 内增量索引 Git 提交、Claude JSONL、T3 线程、Codex/AGY 会话、Orca 离线快照与 `cc-switch` 小时汇总，由 `notify` 文件监听驱动脏标记，避免重复全盘扫盘与 Git 子进程风暴。
 - **三模式复盘报告**：支持 `workload`（四维工作量复盘）、`briefing`（按业务赛道归类的对外汇报周报，支持排除指定分组）、`audit`（精力与效率审计），支持 `今天 / 近 2/3/7/14/30 天 / 全部 / 自定义区间` 与 Markdown 分栏预览导出。
 - **确定性多口径排行榜**：100% 本地、零额外 LLM Token、因子透明可解释，覆盖项目榜（7 维：`value / potential / archived / roi / burn / health / risk`）、赛道榜（4 维）与会话榜（4 维），并与 Token 热力图、洞察分析、AGY 配额监控联动。
 
@@ -62,7 +63,8 @@ aipm doctor --clean-legacy-mcp --dry-run --json
 
 ### 6. 无头命令行（`aipm`）
 - 与桌面端共享 `ai_project_manager_lib` 与同一 WAL SQLite 数据库，NSIS 安装包会自动将 `aipm.exe` 部署至 `%USERPROFILE%\.local\bin` 并加入用户 `PATH`。
-- 覆盖 14 个模块：`project`、`todo`、`log`、`stats`（`tokens / rank / telemetry`）、`search`、`ai`、`doctor`、`cli`、`backup`、`report`、`sync`、`restore`、`stealth`、`t3`，统一提供 `--json` 结构化输出与高危操作 `--dry-run` 预演，全面替代已下线的旧版 `ai-pm-mcp`。
+- 覆盖 19 个模块：`project`、`todo`、`log`、`stats`（`tokens / rank / telemetry / showcase`）、`search`、`ai`、`doctor`、`cli`、`archive`、`fav`、`backup`、`report`、`digest`、`batch`、`sync`、`restore`、`stealth`、`t3`、`orca`，统一提供 `--json` 结构化输出。
+- **写入与预演约定**：所有可写命令（如 `project scan`、`archive`、`batch run`、`backup import/restore-snapshot`、`sync`、`orca sync`、`orca cleanup run`、`t3 worktrees clean` 等）均支持 `--dry-run` 预演（`project scan` 不带 `--dry-run` 会写入纳管数据库）。全面替代已下线的旧版 `ai-pm-mcp`。
 
 ## 隐私与安全边界
 
@@ -110,6 +112,7 @@ pnpm build:installer
   - [0003 — 独立 stdio MCP 桥接（已替代）](docs/adr/0003-standalone-stdio-mcp-bridge.md)
   - [0004 — 无头 CLI（aipm）替代 MCP](docs/adr/0004-headless-aipm-cli-over-mcp.md)
   - [0005 — 统一本地遥测引擎（ULTE）与确定性排行](docs/adr/0005-unified-local-telemetry-engine.md)
+  - [0006 — Orca 官方 CLI 权威协议与离线快照边界](docs/adr/0006-orca-cli-authoritative-protocol.md)
 
 ## 开源协议
 

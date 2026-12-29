@@ -14,9 +14,11 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -24,6 +26,165 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const MAX_CAPTURE_BYTES: usize = 8 * 1024;
+const PIPE_JOIN_TIMEOUT: Duration = Duration::from_millis(800);
+
+#[cfg(windows)]
+mod win_job {
+    use std::ffi::c_void;
+    use std::mem::{size_of, zeroed};
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(security_attrs: *mut c_void, name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            job: *mut c_void,
+            info_class: u32,
+            info: *const c_void,
+            info_len: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    pub struct SubtreeJob {
+        handle: *mut c_void,
+        assigned: bool,
+    }
+
+    impl SubtreeJob {
+        pub fn attach(process_handle: *mut c_void) -> Option<Self> {
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+                if job.is_null() {
+                    return None;
+                }
+                let mut info: JobObjectExtendedLimitInformation = zeroed();
+                info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let set_ok = SetInformationJobObject(
+                    job,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
+                    size_of::<JobObjectExtendedLimitInformation>() as u32,
+                );
+                if set_ok == 0 {
+                    CloseHandle(job);
+                    return None;
+                }
+                let assigned = AssignProcessToJobObject(job, process_handle) != 0;
+                if !assigned {
+                    CloseHandle(job);
+                    return None;
+                }
+                Some(Self {
+                    handle: job,
+                    assigned,
+                })
+            }
+        }
+
+        pub fn terminate_subtree(&self) {
+            if self.assigned && !self.handle.is_null() {
+                unsafe {
+                    TerminateJobObject(self.handle, 1);
+                }
+            }
+        }
+    }
+
+    impl Drop for SubtreeJob {
+        fn drop(&mut self) {
+            if !self.handle.is_null() {
+                unsafe {
+                    CloseHandle(self.handle);
+                }
+                self.handle = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
+fn spawn_bounded_pipe_reader<R: Read + Send + 'static>(
+    mut pipe: R,
+) -> mpsc::Receiver<(Vec<u8>, bool)> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut kept = Vec::with_capacity(MAX_CAPTURE_BYTES.min(4096));
+        let mut truncated = false;
+        let mut chunk = [0u8; 4096];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if kept.len() < MAX_CAPTURE_BYTES {
+                        let remain = MAX_CAPTURE_BYTES - kept.len();
+                        let take = n.min(remain);
+                        kept.extend_from_slice(&chunk[..take]);
+                        if n > take {
+                            truncated = true;
+                        }
+                    } else {
+                        truncated = true;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send((kept, truncated));
+    });
+    rx
+}
+
+fn format_captured_stream(bytes: &[u8], truncated: bool) -> String {
+    let slice = if bytes.len() > MAX_CAPTURE_BYTES {
+        &bytes[..MAX_CAPTURE_BYTES]
+    } else {
+        bytes
+    };
+    let text = String::from_utf8_lossy(slice).trim_end().to_string();
+    if truncated || bytes.len() > MAX_CAPTURE_BYTES {
+        format!("{text}\n... [输出已截断，超过 8 KB]")
+    } else {
+        text
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,15 +222,6 @@ fn project_display(p: &ProjectRecord) -> String {
         .to_string()
 }
 
-fn truncate_utf8_bytes(bytes: &[u8]) -> String {
-    if bytes.len() <= MAX_CAPTURE_BYTES {
-        return String::from_utf8_lossy(bytes).trim_end().to_string();
-    }
-    let slice = &bytes[..MAX_CAPTURE_BYTES];
-    let text = String::from_utf8_lossy(slice).trim_end().to_string();
-    format!("{text}\n... [输出已截断，超过 8 KB]")
-}
-
 fn run_single_shell_command(cwd: &Path, command: &str, timeout: Duration) -> (bool, Option<i32>, u64, String, String) {
     let start = Instant::now();
     #[cfg(windows)]
@@ -103,20 +255,11 @@ fn run_single_shell_command(cwd: &Path, command: &str, timeout: Duration) -> (bo
         }
     };
 
-    let stdout_handle = child.stdout.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let stderr_handle = child.stderr.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    });
+    #[cfg(windows)]
+    let job = win_job::SubtreeJob::attach(child.as_raw_handle());
+
+    let stdout_rx = child.stdout.take().map(spawn_bounded_pipe_reader);
+    let stderr_rx = child.stderr.take().map(spawn_bounded_pipe_reader);
 
     let mut timed_out = false;
     let status = loop {
@@ -125,8 +268,25 @@ fn run_single_shell_command(cwd: &Path, command: &str, timeout: Duration) -> (bo
             Ok(None) => {
                 if start.elapsed() >= timeout {
                     timed_out = true;
+                    #[cfg(windows)]
+                    {
+                        if let Some(ref j) = job {
+                            j.terminate_subtree();
+                        } else {
+                            let _ = Command::new("taskkill")
+                                .args(["/PID", &child.id().to_string(), "/T", "/F"])
+                                .creation_flags(CREATE_NO_WINDOW)
+                                .output();
+                        }
+                    }
                     let _ = child.kill();
-                    let _ = child.wait();
+                    let wait_deadline = Instant::now() + PIPE_JOIN_TIMEOUT;
+                    while Instant::now() < wait_deadline {
+                        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
                     break None;
                 }
                 std::thread::sleep(Duration::from_millis(40));
@@ -135,15 +295,18 @@ fn run_single_shell_command(cwd: &Path, command: &str, timeout: Duration) -> (bo
         }
     };
 
-    let out_bytes = stdout_handle
-        .and_then(|h| h.join().ok())
+    #[cfg(windows)]
+    drop(job);
+
+    let (out_bytes, out_trunc) = stdout_rx
+        .and_then(|rx| rx.recv_timeout(PIPE_JOIN_TIMEOUT).ok())
         .unwrap_or_default();
-    let err_bytes = stderr_handle
-        .and_then(|h| h.join().ok())
+    let (err_bytes, err_trunc) = stderr_rx
+        .and_then(|rx| rx.recv_timeout(PIPE_JOIN_TIMEOUT).ok())
         .unwrap_or_default();
     let duration_ms = start.elapsed().as_millis() as u64;
-    let stdout = truncate_utf8_bytes(&out_bytes);
-    let mut stderr = truncate_utf8_bytes(&err_bytes);
+    let stdout = format_captured_stream(&out_bytes, out_trunc);
+    let mut stderr = format_captured_stream(&err_bytes, err_trunc);
     if timed_out {
         if !stderr.is_empty() {
             stderr.push('\n');
@@ -352,6 +515,49 @@ mod tests {
         assert_eq!(real.failed, 0);
         let hit_a = real.results.iter().find(|r| r.project_id == rec_a.id).unwrap();
         assert!(hit_a.stdout.contains("hello-batch"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn batch_command_timeout_kills_descendant_subtree_and_caps_output_memory() {
+        let tmp = std::env::temp_dir().join(format!("ai_pm_batch_p110_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+
+        // 1. Timeout must terminate descendant subprocesses (e.g. ping.exe) promptly via Windows Job Object
+        #[cfg(windows)]
+        {
+            let started = Instant::now();
+            let (ok, code, duration_ms, _stdout, stderr) =
+                run_single_shell_command(&tmp, "ping -n 15 127.0.0.1", Duration::from_millis(800));
+            let wall = started.elapsed();
+            assert!(!ok);
+            assert!(code.is_none());
+            assert!(stderr.contains("命令超时"), "expected timeout notice, got: {stderr}");
+            assert!(
+                wall < Duration::from_secs(4) && duration_ms < 4000,
+                "descendant ping.exe must be killed promptly instead of blocking until completion (wall={wall:?}, duration_ms={duration_ms})"
+            );
+        }
+
+        // 2. Large output (> 32 KiB) must be bounded while streaming and truncated at 8 KiB
+        #[cfg(windows)]
+        let flood_cmd = "for /L %i in (1,1,400) do @echo 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789";
+        #[cfg(not(windows))]
+        let flood_cmd = "yes 0123456789abcdefghijklmnopqrstuvwxyz0123456789 | head -n 400";
+
+        let (ok, _code, _ms, stdout, _stderr) =
+            run_single_shell_command(&tmp, flood_cmd, Duration::from_secs(10));
+        assert!(ok);
+        assert!(
+            stdout.contains("输出已截断，超过 8 KB"),
+            "large output must include 8 KB truncation marker"
+        );
+        assert!(
+            stdout.len() <= MAX_CAPTURE_BYTES + 128,
+            "captured stdout must stay bounded near 8 KiB, got {} bytes",
+            stdout.len()
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

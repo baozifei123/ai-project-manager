@@ -765,3 +765,134 @@ command = "ai-pm-mcp.exe"
     assert!(second_out.status.success());
     assert_eq!(parse_stdout_json(&second_out)["cleanedCount"], Value::from(0));
 }
+
+#[test]
+fn p1_07_p1_08_p1_09_p1_12_p2_08_cli_safety_contracts_and_binary_health() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("safety_contract.db");
+    let db_str = db_path.to_string_lossy().to_string();
+    let envs = [("AI_PM_DB_PATH", db_str.as_str())];
+
+    // P2-08: Built debug CLI binary must never be clobbered by a 0-byte release placeholder
+    let bin_path = Path::new(env!("CARGO_BIN_EXE_aipm"));
+    let bin_len = fs::metadata(bin_path).expect("aipm bin must exist").len();
+    assert!(
+        bin_len > 100_000,
+        "debug aipm binary unexpectedly small ({bin_len} bytes); build.rs must never clobber it"
+    );
+    let ver_out = run_aipm(&["--version"], None, &[]);
+    assert!(ver_out.status.success());
+    assert!(String::from_utf8_lossy(&ver_out.stdout).contains(env!("CARGO_PKG_VERSION")));
+
+    // P1-12: Help reflects 5 engines (including orca) and writable orca commands
+    let archive_help = run_aipm(&["archive", "--help"], None, &[]);
+    assert!(archive_help.status.success());
+    assert!(String::from_utf8_lossy(&archive_help.stdout).contains("orca"));
+
+    let orca_help = run_aipm(&["orca", "--help"], None, &[]);
+    assert!(orca_help.status.success());
+    let orca_help_text = String::from_utf8_lossy(&orca_help.stdout);
+    assert!(orca_help_text.contains("sync") && orca_help_text.contains("cleanup"));
+
+    // Seed two active projects sharing folder name `alpha` + one `alpha-beta`
+    let dir_a1 = tmp.path().join("one").join("alpha");
+    let dir_a2 = tmp.path().join("two").join("alpha");
+    let dir_ab = tmp.path().join("three").join("alpha-beta");
+    fs::create_dir_all(&dir_a1).unwrap();
+    fs::create_dir_all(&dir_a2).unwrap();
+    fs::create_dir_all(&dir_ab).unwrap();
+
+    let mut ids = Vec::new();
+    for d in [&dir_a1, &dir_a2, &dir_ab] {
+        let out = run_aipm(
+            &["project", "add", &d.to_string_lossy(), "--stage", "active", "--json"],
+            None,
+            &envs,
+        );
+        assert!(out.status.success());
+        ids.push(parse_stdout_json(&out)["project"]["id"].as_str().unwrap().to_string());
+    }
+    let add_todo = run_aipm(
+        &["todo", "add", "Keep count", "--project", &ids[0], "--json"],
+        None,
+        &envs,
+    );
+    assert!(add_todo.status.success());
+
+    // P1-08: Missing/empty batch filter flags and unknown flags MUST fail instead of expanding to all active projects
+    for bad_args in [
+        vec!["batch", "run", "--projects", "--cmd", "echo ok", "--dry-run", "--json"],
+        vec!["batch", "run", "--projects", "", "--cmd", "echo ok", "--dry-run", "--json"],
+        vec!["batch", "run", "--projects", ",", "--cmd", "echo ok", "--dry-run", "--json"],
+        vec!["batch", "run", "--stage", "--cmd", "echo ok", "--dry-run", "--json"],
+        vec!["batch", "run", "--group", "", "--cmd", "echo ok", "--dry-run", "--json"],
+        vec!["batch", "run", "--bogus-flag", "x", "--cmd", "echo ok", "--dry-run", "--json"],
+    ] {
+        let out = run_aipm(&bad_args, None, &envs);
+        assert!(
+            !out.status.success(),
+            "batch run with invalid filter {:?} MUST fail instead of expanding to all projects",
+            bad_args
+        );
+        let j = parse_stdout_json(&out);
+        assert_eq!(j["ok"], Value::Bool(false));
+    }
+
+    // Valid unfiltered batch run still targets all 3 active projects in dry-run
+    let ok_batch = run_aipm(
+        &["batch", "run", "--cmd", "echo ok", "--dry-run", "--json"],
+        None,
+        &envs,
+    );
+    assert!(ok_batch.status.success());
+    assert_eq!(parse_stdout_json(&ok_batch)["report"]["total"], Value::from(3));
+
+    // P1-09: `project remove` rejects ambiguous duplicate names (listing candidates) and rejects substrings
+    let ambig = run_aipm(&["project", "remove", "alpha", "--dry-run", "--json"], None, &envs);
+    assert!(!ambig.status.success(), "ambiguous duplicate name must be rejected");
+    let ambig_err = parse_stdout_json(&ambig)["error"].as_str().unwrap_or("").to_string();
+    assert!(
+        ambig_err.contains(&ids[0]) && ambig_err.contains(&ids[1]),
+        "ambiguous remove error must list candidate IDs: {ambig_err}"
+    );
+
+    let substr = run_aipm(&["project", "remove", "alpha-b", "--dry-run", "--json"], None, &envs);
+    assert!(!substr.status.success(), "substring match must be rejected in project remove");
+
+    // Exact ID works and dry-run reports cascade counts
+    let exact = run_aipm(&["project", "remove", &ids[0], "--dry-run", "--json"], None, &envs);
+    assert!(exact.status.success());
+    let exact_j = parse_stdout_json(&exact);
+    assert_eq!(exact_j["changeItems"], Value::from(1));
+
+    // P1-07: Future backup version 999 rejected identically in both dry-run and real import
+    let export_file = tmp.path().join("export_v999.json");
+    let exp_out = run_aipm(
+        &["backup", "export", &export_file.to_string_lossy(), "--json"],
+        None,
+        &envs,
+    );
+    assert!(exp_out.status.success());
+    let mut payload: Value =
+        serde_json::from_str(&fs::read_to_string(&export_file).unwrap()).unwrap();
+    payload["version"] = Value::from(999);
+    fs::write(&export_file, serde_json::to_string_pretty(&payload).unwrap()).unwrap();
+
+    let dry_imp = run_aipm(
+        &["backup", "import", &export_file.to_string_lossy(), "--dry-run", "--json"],
+        None,
+        &envs,
+    );
+    let real_imp = run_aipm(
+        &["backup", "import", &export_file.to_string_lossy(), "--json"],
+        None,
+        &envs,
+    );
+    assert!(!dry_imp.status.success(), "dry-run must reject version 999");
+    assert!(!real_imp.status.success(), "real import must reject version 999");
+    assert_eq!(
+        parse_stdout_json(&dry_imp)["error"],
+        parse_stdout_json(&real_imp)["error"],
+        "dry-run and real import must return identical schema validation errors"
+    );
+}

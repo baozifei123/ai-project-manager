@@ -23,4 +23,5 @@
 ## 打包 manifest 与数据路径覆盖
 
 - **Windows MSVC manifest**：`build.rs` 按二进制分别嵌入 manifest（`release` 下主程序 `ai-project-manager` 为 `requireAdministrator`，`aipm` 始终 `asInvoker`，`debug`/测试默认 `asInvoker`，均嵌入 Common-Controls v6 防崩溃；主程序支持 `AI_PM_AS_INVOKER=1` / `AI_PM_REQUIRE_ADMIN=1` 覆写）。
-- **路径覆盖**：默认 DB `%APPDATA%\com.local.ai-project-manager\data.db`（`AI_PM_DB_PATH` 覆盖）；NSIS 安装钩子清理旧版 `ai-pm-mcp.exe` 并将 `aipm.exe` 装入 `%USERPROFILE%\.local\bin` + 用户 PATH。
+- **路径覆盖**：默认 DB `%APPDATA%\com.local.ai-project-manager\data.db`。`AI_PM_DB_PATH`（以及 `--db <path>`）**仅作用于 `aipm` 无头 CLI**；桌面端 `lib.rs` 始终使用 Tauri `app_data_dir` 下的 `data.db`，不会读取 `AI_PM_DB_PATH`。NSIS 安装钩子清理旧版 `ai-pm-mcp.exe` 并将 `aipm.exe` 装入 `%USERPROFILE%\.local\bin` + 用户 PATH。
+- **CLI 可写范围与 19 模块清单**：`aipm` 共 19 个顶层模块（`project` / `todo` / `log` / `stats` / `search` / `ai` / `doctor` / `cli` / `archive` / `fav` / `backup` / `report` / `digest` / `batch` / `sync` / `restore` / `stealth` / `t3` / `orca`）。注意 `project scan`（不带 `--dry-run` 会写库）、`archive`（含 `orca` 引擎）、`orca sync`、`orca cleanup run` 均为可写命令，自动调用前须先 `--dry-run` 预演。

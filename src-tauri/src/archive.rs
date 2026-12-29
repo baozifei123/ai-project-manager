@@ -659,7 +659,7 @@ fn t3_apply(
             Err(e) => report.errors.push(e),
         }
     }
-    if report.errors.len() == start {
+    if report.errors.len() == start && report.skipped_running == 0 {
         let has_mapped = !mapped.is_empty();
         for (pk, pinned) in mapped {
             baselines.insert(
@@ -1023,17 +1023,22 @@ fn apply_inner(
 }
 
 pub fn retry(db: &Database, home: Option<&str>) -> Result<bool, String> {
+    retry_selected(db, home, None)
+}
+
+pub(crate) fn retry_selected(db: &Database, home: Option<&str>, targets: Option<&[String]>) -> Result<bool, String> {
+    let selected = |id: &String| targets.is_none_or(|ids| ids.contains(id));
     let _guard = LOCK.lock().map_err(|e| e.to_string())?;
     let mut state = load(db)?;
-    if !state.values().any(|s| s.pending_t3_sync.is_some()) {
+    if !state.iter().any(|(id, s)| selected(id) && s.pending_t3_sync.is_some()) {
         return Ok(false);
     }
     let projects = db.list_projects()?;
     // A newer local-only CLI change supersedes any older disconnected intent.
     let old_len = state.len();
-    state.retain(|id, _| projects.iter().any(|p| p.id == *id));
+    state.retain(|id, _| !selected(id) || projects.iter().any(|p| p.id == *id));
     let mut obsolete = state.len() != old_len;
-    for p in &projects {
+    for p in projects.iter().filter(|p| selected(&p.id)) {
         if let Some(s) = state.get_mut(&p.id) {
             if s.pending_t3_sync.is_some_and(|v| v != p.is_archived()) {
                 s.pending_t3_sync = None;
@@ -1065,7 +1070,7 @@ pub fn retry(db: &Database, home: Option<&str>) -> Result<bool, String> {
         let project_ids: Vec<_> = projects
             .iter()
             .filter(|p| {
-                p.is_archived() == archive
+                selected(&p.id) && p.is_archived() == archive
                     && state
                         .get(&p.id)
                         .is_some_and(|s| s.pending_t3_sync == Some(archive))
@@ -1083,8 +1088,7 @@ pub fn retry(db: &Database, home: Option<&str>) -> Result<bool, String> {
         let tids: Vec<_> = rows
             .iter()
             .filter(|r| {
-                !r.running
-                    && r.archived != archive
+                r.archived != archive
                     && r.owner.as_ref().is_some_and(|id| {
                         if !report.project_ids.contains(id) {
                             return false;
@@ -1101,6 +1105,10 @@ pub fn retry(db: &Database, home: Option<&str>) -> Result<bool, String> {
                             )
                         }
                     })
+            })
+            .filter(|r| {
+                if r.running { report.skipped_running += 1; }
+                !r.running
             })
             .map(|r| r.key.id.clone())
             .collect();
@@ -1646,5 +1654,47 @@ mod tests {
         );
         assert_eq!(shells, vec!["tp-archived".to_string()]);
         assert_eq!(mapped.len(), 1);
+    }
+
+    #[test]
+    fn p2_05_retry_selected_does_not_expand_to_other_projects_and_keeps_pending_when_running_skipped() {
+        let db = Database::open_in_memory().unwrap();
+        let proj_a = db.upsert_discovered_project("E:/code/retry-a", true).unwrap();
+        let proj_b = db.upsert_discovered_project("E:/code/retry-b", true).unwrap();
+
+        // Give BOTH A and B offline pending_t3_sync intents while archived
+        let mut state = State::new();
+        transition(&db, &[&proj_a, &proj_b], true, None, &mut state).unwrap();
+        state.get_mut(&proj_a.id).unwrap().pending_t3_sync = Some(true);
+        state.get_mut(&proj_b.id).unwrap().pending_t3_sync = Some(true);
+        save(&db, &state).unwrap();
+
+        // Simulate A locally restored (so A's old pending archive intent is now obsolete), while B remains archived with pending intent
+        let proj_a_archived = db.get_project(&proj_a.id).unwrap().unwrap();
+        assert!(proj_a_archived.is_archived());
+        transition(&db, &[&proj_a_archived], false, None, &mut state).unwrap();
+        assert!(!db.get_project(&proj_a.id).unwrap().unwrap().is_archived());
+        // Re-set A's obsolete pending_t3_sync = Some(true) explicitly to prove retry_selected processes ONLY A
+        state.get_mut(&proj_a.id).unwrap().pending_t3_sync = Some(true);
+        save(&db, &state).unwrap();
+
+        let touched = retry_selected(
+            &db,
+            Some("Z:/ai-pm-fixture-missing"),
+            Some(std::slice::from_ref(&proj_a.id)),
+        )
+        .unwrap();
+        assert!(!touched);
+        let after = load(&db).unwrap();
+        assert_eq!(
+            after.get(&proj_a.id).and_then(|s| s.pending_t3_sync),
+            None,
+            "selected target A's obsolete intent should be reconciled"
+        );
+        assert_eq!(
+            after.get(&proj_b.id).and_then(|s| s.pending_t3_sync),
+            Some(true),
+            "unselected project B's pending offline intent must NOT be touched when retrying only A"
+        );
     }
 }

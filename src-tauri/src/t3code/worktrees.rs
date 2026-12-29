@@ -42,8 +42,7 @@ fn dir_size_bounded(root: &Path, max_entries: usize) -> u64 {
 fn canonical_path_key(path: &Path) -> String {
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let s = resolved.to_string_lossy();
-    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
-    path_key(stripped)
+    path_key(&s)
 }
 
 /// Strictly verifies that `dir` is a genuine Git linked worktree:
@@ -125,11 +124,12 @@ fn probe_git_worktree_safety(dir: &Path) -> GitWorktreeSafetyProbe {
     #[cfg(windows)]
     status_cmd.creation_flags(CREATE_NO_WINDOW);
     match status_cmd
-        .args(["status", "--porcelain=v1", "-b"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["status", "--porcelain=v1", "-b", "--untracked-files=all", "--ignore-submodules=none"])
         .current_dir(dir)
         .output()
     {
-        Ok(out) if out.status.success() => {
+        Ok(out) if out.status.success() && out.stderr.is_empty() => {
             status_ok = true;
             let stdout = String::from_utf8_lossy(&out.stdout);
             for (idx, line) in stdout.lines().enumerate() {
@@ -211,6 +211,66 @@ fn probe_git_worktree_safety(dir: &Path) -> GitWorktreeSafetyProbe {
     }
 }
 
+// Overview tolerates old schemas and malformed rows for display. Cleanup cannot
+// infer orphan status from an incomplete projection. Compare a fresh read with it.
+fn projection_matches(home: &Path, threads: &[T3ThreadEntry]) -> bool {
+    let Ok(conn) = open_state_db_readonly(home) else { return false };
+    let by_id: HashMap<_, _> = threads.iter().map(|t| (t.thread_id.as_str(), t)).collect();
+    let v2 = "orchestration_v2_projection_threads";
+    let sql = if table_exists(&conn, v2) && (!table_exists(&conn, "projection_threads")
+        || conn.query_row("SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads)", [], |r| r.get(0)).unwrap_or(true))
+    {
+        "SELECT thread_id, json_extract(payload_json,'$.worktreePath'),
+            coalesce(archived_at,json_extract(payload_json,'$.archivedAt')),
+            (SELECT status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY ordinal DESC LIMIT 1),
+            json_type(payload_json)
+         FROM orchestration_v2_projection_threads t WHERE deleted_at IS NULL"
+    } else {
+        "SELECT t.thread_id,t.worktree_path,t.archived_at,s.status,'object'
+         FROM projection_threads t LEFT JOIN projection_thread_sessions s USING(thread_id)
+         WHERE t.deleted_at IS NULL"
+    };
+    let Ok(mut stmt) = conn.prepare(sql) else { return false };
+    let Ok(mut rows) = stmt.query([]) else { return false };
+    let mut seen = HashSet::new();
+    loop {
+        let row = match rows.next() {
+            Ok(Some(row)) => row,
+            Ok(None) => return seen.len() == threads.len(),
+            Err(_) => return false,
+        };
+        let (Ok(id), Ok(path), Ok(archived), Ok(status), Ok(kind)) = (
+            row.get::<_, String>(0), row.get::<_, Option<String>>(1),
+            row.get::<_, Option<String>>(2), row.get::<_, Option<String>>(3),
+            row.get::<_, String>(4),
+        ) else { return false };
+        let Some(t) = by_id.get(id.as_str()) else { return false };
+        if kind != "object" || !seen.insert(id)
+            || path.as_deref().is_some_and(|p| !Path::new(p).is_absolute())
+            || path.as_deref().map(path_key) != t.worktree_path.as_deref().map(path_key)
+            || archived != t.archived_at
+            || status.as_deref().is_some_and(|s| s != t.latest_run_status)
+        {
+            return false;
+        }
+    }
+}
+
+fn active(t: &T3ThreadEntry) -> bool {
+    !t.is_archived || t.is_running
+}
+
+fn identity(path: &Path) -> Option<(PathBuf, std::time::SystemTime, PathBuf)> {
+    let canon = fs::canonicalize(path).ok()?;
+    // Never follow a newly substituted junction, including in a parent directory.
+    if path_key(&canon.to_string_lossy()) != path_key(&path.to_string_lossy()) {
+        return None;
+    }
+    let created = fs::metadata(path).ok()?.created().ok()?;
+    let repo = verify_linked_git_worktree_dir(path)?;
+    Some((canon, created, fs::canonicalize(repo).ok()?))
+}
+
 pub fn scan_t3_worktrees(
     home_override: Option<&str>,
     ai_pm_projects: &[ProjectRecord],
@@ -219,6 +279,7 @@ pub fn scan_t3_worktrees(
     let worktrees_dir = t3_home.join("worktrees");
     let overview = get_t3_overview(home_override, ai_pm_projects)?;
 
+    let known = projection_matches(&t3_home, &overview.threads);
     let mut thread_by_wt: HashMap<String, &T3ThreadEntry> = HashMap::new();
     for t in &overview.threads {
         if let Some(ref wt) = t.worktree_path {
@@ -226,7 +287,7 @@ pub fn scan_t3_worktrees(
             // Prefer non-archived thread if multiple reference same canonical directory
             let replace = match thread_by_wt.get(&key) {
                 None => true,
-                Some(prev) => prev.is_archived && !t.is_archived,
+                Some(prev) => !active(prev) && active(t),
             };
             if replace {
                 thread_by_wt.insert(key, t);
@@ -306,7 +367,8 @@ pub fn scan_t3_worktrees(
 
             let linked = thread_by_wt.get(&ckey).copied();
             let status = match linked {
-                Some(t) if !t.is_archived => "active",
+                Some(t) if active(t) => "active",
+                _ if !known => "unknown",
                 Some(_) => "archived_only",
                 None => "orphan",
             };
@@ -319,6 +381,12 @@ pub fn scan_t3_worktrees(
                 .map(|st| DateTime::<Utc>::from(st).to_rfc3339());
 
             let mut reasons = Vec::new();
+            if !known {
+                reasons.push("无法确认 T3 会话状态".to_string());
+            }
+            if identity(&dir).is_none() {
+                reasons.push("未通过 Worktree 目录身份校验".to_string());
+            }
             if status == "active" {
                 reasons.push("关联活跃会话".to_string());
             }
@@ -457,6 +525,7 @@ pub fn clean_t3_worktrees(
         return Err("请至少选择一个 Worktree 目录".to_string());
     }
 
+    let identities: Vec<_> = req.paths.iter().map(|p| identity(Path::new(p))).collect();
     let scan = scan_t3_worktrees(req.home_override.as_deref(), ai_pm_projects)?;
     let entry_map: HashMap<String, T3WorktreeEntry> = scan
         .entries
@@ -531,7 +600,10 @@ pub fn clean_t3_worktrees(
             continue;
         }
 
-        if entry.locked_by_safety && !req.force_dirty {
+        if identities[idx].is_none() || identity(&target_path) != identities[idx]
+            || !matches!(entry.status.as_str(), "archived_only" | "orphan")
+            || (entry.locked_by_safety && !req.force_dirty)
+        {
             skipped += 1;
             items.push(T3BatchItemOutcome {
                 id: entry.path.clone(),
@@ -544,6 +616,42 @@ pub fn clean_t3_worktrees(
                         .as_deref()
                         .unwrap_or("存在风险状态")
                 ),
+            });
+            continue;
+        }
+
+        if !req.dry_run {
+            emit_progress(
+                app,
+                &T3BatchProgressEvent {
+                    op_id: op_id.clone(),
+                    kind: "worktree:clean".to_string(),
+                    total,
+                    completed: idx,
+                    succeeded,
+                    skipped,
+                    failed,
+                    current_label: entry.name.clone(),
+                    done: false,
+                    cancelled: false,
+                },
+            );
+        }
+        let probe = probe_git_worktree_safety(&target_path);
+        let safe_threads = get_t3_overview(req.home_override.as_deref(), ai_pm_projects)
+            .is_ok_and(|view| projection_matches(&t3_home, &view.threads)
+                && !view.threads.iter().any(|t| active(t) && t.worktree_path.as_deref()
+                    .is_some_and(|p| canonical_path_key(Path::new(p)) == ckey)));
+        if !safe_threads || !probe.unknown_risk_reasons.is_empty()
+            || (!req.force_dirty && (probe.dirty_count > 0 || probe.unpushed_count > 0))
+            || identity(&target_path) != identities[idx]
+        {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: entry.path.clone(),
+                label: entry.name.clone(),
+                status: "skipped".into(),
+                detail: "执行前复核未通过，目录身份、Git 或会话状态不安全".into(),
             });
             continue;
         }
@@ -563,22 +671,6 @@ pub fn clean_t3_worktrees(
             });
             continue;
         }
-
-        emit_progress(
-            app,
-            &T3BatchProgressEvent {
-                op_id: op_id.clone(),
-                kind: "worktree:clean".to_string(),
-                total,
-                completed: idx,
-                succeeded,
-                skipped,
-                failed,
-                current_label: entry.name.clone(),
-                done: false,
-                cancelled: false,
-            },
-        );
 
         let remove_res = if req.use_recycle_bin {
             send_path_to_recycle_bin(&target_path)

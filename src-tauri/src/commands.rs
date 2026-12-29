@@ -1701,19 +1701,32 @@ pub async fn restore_backup_snapshot(app: AppHandle, db: State<'_, Database>, pa
 }
 
 #[tauri::command]
-pub fn export_backup_to_file(db: State<'_, Database>, file_path: String) -> Result<String, String> {
-    let payload = db.export_backup()?;
-    let json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
-    fs::write(&file_path, json).map_err(|e| format!("写入备份文件失败: {e}"))?;
-    Ok(file_path)
+pub async fn export_backup_to_file(db: State<'_, Database>, file_path: String) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let payload = db.export_backup()?;
+        let json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+        fs::write(&file_path, json).map_err(|e| format!("写入备份文件失败: {e}"))?;
+        Ok(file_path)
+    }).await
 }
 
 #[tauri::command]
-pub fn import_backup_from_file(db: State<'_, Database>, file_path: String) -> Result<(), String> {
-    let content = fs::read_to_string(&file_path).map_err(|e| format!("读取备份文件失败: {e}"))?;
-    let payload: BackupPayload =
-        serde_json::from_str(&content).map_err(|e| format!("备份文件 JSON 格式无效: {e}"))?;
-    db.import_backup(payload)
+pub async fn import_backup_from_file(
+    app: AppHandle, db: State<'_, Database>, paths: State<'_, AppPaths>, file_path: String,
+) -> Result<crate::backup_snapshots::BackupSnapshot, String> {
+    let db = db.inner().clone();
+    let path = paths.db_path.clone();
+    let safety = run_blocking(move || {
+        let content = fs::read_to_string(&file_path).map_err(|e| format!("读取备份文件失败: {e}"))?;
+        let payload: BackupPayload =
+            serde_json::from_str(&content).map_err(|e| format!("备份文件 JSON 格式无效: {e}"))?;
+        crate::backup_snapshots::restore_payload(&db, &path, payload)
+    }).await?;
+    let _ = app.emit("settings-changed", ());
+    let _ = app.emit("archive-changed", ());
+    let _ = app.emit("agent-stealth-changed", ());
+    Ok(safety)
 }
 
 // --- Git Workflow, GitHub Visibility, Period Report ---

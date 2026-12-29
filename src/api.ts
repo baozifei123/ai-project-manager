@@ -675,7 +675,7 @@ export const api = {
   exportBackupToFile: (filePath: string) =>
     invoke<string>("export_backup_to_file", { filePath }),
   importBackupFromFile: (filePath: string) =>
-    invoke<void>("import_backup_from_file", { filePath }),
+    invoke<BackupSnapshot>("import_backup_from_file", { filePath }),
 
   // Git workflow, GitHub visibility & Period report
   getGitWorkflow: (projectId: string) =>

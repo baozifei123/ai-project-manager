@@ -71,9 +71,7 @@ fn read(path: &Path, name: &str) -> Result<(BackupSnapshot, BackupPayload), Stri
     let payload: BackupPayload =
         serde_json::from_slice(&fs::read(&file).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-    if payload.version != 1 {
-        return Err("不支持的备份版本".into());
-    }
+    payload.validate()?;
     Ok((info(&file, &payload)?, payload))
 }
 
@@ -171,6 +169,11 @@ pub fn restore_backup_snapshot(
     name: &str,
 ) -> Result<BackupSnapshot, String> {
     let (_, data) = read(path, name)?;
+    restore_payload(db, path, data)
+}
+
+pub fn restore_payload(db: &Database, path: &Path, data: BackupPayload) -> Result<BackupSnapshot, String> {
+    data.validate()?;
     let safety = create_manual_snapshot(db, path)?;
     db.import_backup(data)?;
     Ok(safety)

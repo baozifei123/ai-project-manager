@@ -405,3 +405,259 @@ fn change_item_promote_batch_and_restore_work_consistently() {
     db.restore_change_item(c2.clone()).unwrap();
     assert_eq!(db.list_change_items(&proj.id).unwrap().len(), 2);
 }
+
+#[test]
+fn p0_02_backup_exports_all_retro_archives_199_200_201_1001_and_preserves_safety_snapshot() {
+    use ai_project_manager_lib::backup_snapshots;
+    use ai_project_manager_lib::models::{RetroFlagItem, SaveRetroArchiveInput};
+
+    for count in [199usize, 200, 201, 1001] {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join(format!("retro_{count}.db"));
+        let db = Database::open(&db_path).unwrap();
+
+        let mut expected = Vec::with_capacity(count);
+        for i in 0..count {
+            let rec = db
+                .save_retro_archive(SaveRetroArchiveInput {
+                    id: Some(format!("retro-{i:04}")),
+                    title: format!("复盘 #{i}"),
+                    start_date: "2026-01-01".into(),
+                    end_date: "2026-01-07".into(),
+                    mode: "workload".into(),
+                    markdown: format!("# 复盘正文 {i}\n- 完整保留第 {i} 条"),
+                    flags: vec![RetroFlagItem {
+                        id: format!("flag-{i:04}"),
+                        project_id: None,
+                        project_name: Some(format!("P{i}")),
+                        text: format!("Flag {i}"),
+                        done: i % 2 == 0,
+                        done_at: (i % 2 == 0).then(|| "2026-01-08T00:00:00Z".into()),
+                    }],
+                })
+                .unwrap();
+            expected.push(rec);
+        }
+
+        // UI list stays capped at 200
+        assert_eq!(db.list_retro_archives(500).unwrap().len(), count.min(200));
+
+        // Export MUST include ALL rows without 200-row truncation
+        let exported = db.export_backup().unwrap();
+        assert_eq!(
+            exported.retro_archives.len(),
+            count,
+            "export_backup must retain all {count} retro_archives"
+        );
+
+        // Restore into target DB via restore_payload (creates pre-restore safety snapshot first!)
+        let target_path = tmp.path().join(format!("target_{count}.db"));
+        let target_db = Database::open(&target_path).unwrap();
+        // Seed target with all `count` rows as well on the 1001 run so safety snapshot is verified for >200
+        if count == 1001 {
+            target_db.import_backup(exported.clone()).unwrap();
+        }
+        let safety = backup_snapshots::restore_payload(&target_db, &target_path, exported.clone())
+            .expect("restore_payload must succeed");
+
+        let re_exported = target_db.export_backup().unwrap();
+        assert_eq!(re_exported.retro_archives.len(), count);
+        let by_id: HashMap<&str, _> = re_exported
+            .retro_archives
+            .iter()
+            .map(|r| (r.id.as_str(), r))
+            .collect();
+        for exp in &expected {
+            let got = by_id
+                .get(exp.id.as_str())
+                .unwrap_or_else(|| panic!("missing retro {} after {count}-row roundtrip", exp.id));
+            assert_eq!(got.markdown, exp.markdown);
+            assert_eq!(got.flags.len(), exp.flags.len());
+            assert_eq!(got.flags[0].text, exp.flags[0].text);
+            assert_eq!(got.flags[0].done, exp.flags[0].done);
+            assert_eq!(got.created_at, exp.created_at);
+            assert_eq!(got.updated_at, exp.updated_at);
+        }
+
+        if count == 1001 {
+            let safety_raw = fs::read_to_string(&safety.path).unwrap();
+            let safety_payload: BackupPayload = serde_json::from_str(&safety_raw).unwrap();
+            assert_eq!(
+                safety_payload.retro_archives.len(),
+                1001,
+                "pre-restore safety snapshot must also retain all 1,001 retro_archives"
+            );
+        }
+    }
+}
+
+#[test]
+fn p1_06_p1_07_p2_04_orca_archives_auto_enable_sentinels_and_schema_validation() {
+    use ai_project_manager_lib::backup_snapshots;
+
+    let tmp = TempDir::new().unwrap();
+    let src_path = tmp.path().join("src.db");
+    let dst_path = tmp.path().join("dst.db");
+    let src_db = Database::open(&src_path).unwrap();
+    let dst_db = Database::open(&dst_path).unwrap();
+
+    // Source DB: manually disable codex & orca after auto-enable sentinel was recorded,
+    // and add an Orca soft archive row.
+    src_db.auto_enable_codex_once_if_detected(true).unwrap();
+    src_db.auto_enable_orca_once_if_detected(true).unwrap();
+    let mut s = src_db.get_settings().unwrap();
+    s.enabled_ai_engines = vec!["claude".into()];
+    src_db.save_settings(&s).unwrap();
+    {
+        let conn = Connection::open(&src_path).unwrap();
+        conn.execute(
+            "INSERT INTO orca_archived_sessions(session_id, worktree_path, archived_at) VALUES ('source-orca', 'E:\\\\code\\\\A', '2026-06-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+
+    // Target DB has a conflicting Orca soft archive row that must be cleanly replaced (no bleed!)
+    {
+        let conn = Connection::open(&dst_path).unwrap();
+        conn.execute(
+            "INSERT INTO orca_archived_sessions(session_id, worktree_path, archived_at) VALUES ('target-orca', 'E:\\\\code\\\\B', '2026-06-02T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let exported = src_db.export_backup().unwrap();
+    assert_eq!(exported.orca_archived_sessions.len(), 1);
+    assert_eq!(exported.orca_archived_sessions[0].session_id, "source-orca");
+
+    backup_snapshots::restore_payload(&dst_db, &dst_path, exported.clone()).unwrap();
+
+    let restored_orca: Vec<String> = {
+        let conn = Connection::open(&dst_path).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT session_id FROM orca_archived_sessions ORDER BY session_id")
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    assert_eq!(restored_orca, vec!["source-orca".to_string()]);
+
+    // Auto-enable sentinels survived restore, so next startup will NOT re-enable codex or orca!
+    assert!(!dst_db.auto_enable_codex_once_if_detected(true).unwrap());
+    assert!(!dst_db.auto_enable_orca_once_if_detected(true).unwrap());
+    assert_eq!(
+        dst_db.get_settings().unwrap().enabled_ai_engines,
+        vec!["claude".to_string()]
+    );
+
+    // Legacy backup JSON lacking `orcaArchivedSessions` cleanly clears target rows (no stale bleed)
+    let mut legacy_val = serde_json::to_value(&exported).unwrap();
+    legacy_val.as_object_mut().unwrap().remove("orcaArchivedSessions");
+    let legacy_payload: BackupPayload = serde_json::from_value(legacy_val).unwrap();
+    assert!(legacy_payload.orca_archived_sessions.is_empty());
+    dst_db.import_backup(legacy_payload).unwrap();
+    let after_legacy: i64 = {
+        let conn = Connection::open(&dst_path).unwrap();
+        conn.query_row("SELECT COUNT(*) FROM orca_archived_sessions", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(after_legacy, 0);
+
+    // P1-07: Future schema version 999 rejected identically before touching target DB
+    let mut future = exported.clone();
+    future.version = 999;
+    assert!(future.validate().is_err());
+    assert!(dst_db.import_backup(future.clone()).is_err());
+    assert!(backup_snapshots::restore_payload(&dst_db, &dst_path, future).is_err());
+
+    // P2-04: Duplicate canonical paths (plain vs `\\?\` extended) rejected
+    let p1 = src_db.upsert_discovered_project(r"E:\code\DupProj", true).unwrap();
+    let mut dup_payload = src_db.export_backup().unwrap();
+    let mut p2 = p1.clone();
+    p2.id = "dup-id-2".into();
+    p2.path = r"\\?\e:\code\dupproj\".into();
+    dup_payload.projects.push(p2);
+    assert!(dup_payload.validate().is_err());
+
+    // P2-04: Referential integrity rejects progress/change referencing nonexistent project
+    let mut orphan_payload = src_db.export_backup().unwrap();
+    orphan_payload.projects.clear();
+    let progress_proj = src_db.upsert_discovered_project(r"E:\code\HasChild", true).unwrap();
+    src_db.add_progress_entry(&progress_proj.id, "child row").unwrap();
+    let mut broken_ref = src_db.export_backup().unwrap();
+    broken_ref.projects.retain(|p| p.id != progress_proj.id);
+    assert!(broken_ref.validate().is_err());
+    let _ = orphan_payload;
+}
+
+#[test]
+fn p2_03_concurrent_migration_busy_timeout_and_foreign_keys() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("concurrent_migrate.db");
+
+    // Seed a legacy schema missing migrated columns
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE projects (
+                id TEXT PRIMARY KEY,
+                path TEXT NOT NULL,
+                path_key TEXT NOT NULL UNIQUE,
+                folder_name TEXT NOT NULL,
+                display_name TEXT,
+                stage TEXT NOT NULL DEFAULT 'inbox',
+                current_focus TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                is_manual INTEGER NOT NULL DEFAULT 0,
+                is_missing INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO projects VALUES (
+                'p-conc', 'E:\code\conc', 'e:\code\conc', 'conc',
+                'Conc', 'active', '', '[]', 1, 0,
+                '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z'
+            );
+            "#,
+        )
+        .unwrap();
+    }
+
+    // Open concurrently from two threads (simulating GUI + CLI opening an old DB simultaneously)
+    let p_a = db_path.clone();
+    let p_b = db_path.clone();
+    let h1 = std::thread::spawn(move || Database::open(&p_a));
+    let h2 = std::thread::spawn(move || Database::open(&p_b));
+    let db1 = h1.join().unwrap().expect("thread 1 open/migrate should succeed");
+    let db2 = h2.join().unwrap().expect("thread 2 open/migrate should succeed");
+
+    // Verify WAL journal mode, migrated columns, and surviving row
+    assert!(db1.get_project("p-conc").unwrap().is_some());
+    assert!(db2.get_project("p-conc").unwrap().is_some());
+    let conn = Connection::open(&db_path).unwrap();
+    let jm: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(jm.to_ascii_lowercase(), "wal");
+    let mut stmt = conn.prepare("PRAGMA table_info(projects)").unwrap();
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(cols.iter().any(|c| c == "companion_cli"));
+    assert!(cols.iter().any(|c| c == "preferred_ai_engine"));
+    // Verify foreign key cascade works through Database::open's write connection
+    db1.add_progress_entry("p-conc", "progress under FK").unwrap();
+    assert!(db1.remove_project_from_manager("p-conc").unwrap());
+    let remaining_prog: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM progress_entries WHERE project_id = 'p-conc'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining_prog, 0, "ON DELETE CASCADE must remove child rows");
+}

@@ -160,10 +160,16 @@ impl SnapshotCache {
             }
         }
         if self.entries.len() >= 8 && !self.entries.contains_key(&key) {
-            if let Some(oldest) = self.entries.iter()
-                .filter(|(_, scan)| scan.result.get().is_some())
-                .min_by_key(|(_, scan)| scan.generation)
-                .map(|(key, _)| key.clone()) {
+            while self.entries.len() >= 8 {
+                let Some(oldest) = self
+                    .entries
+                    .iter()
+                    .filter(|(_, scan)| scan.result.get().is_some())
+                    .min_by_key(|(_, scan)| scan.generation)
+                    .map(|(key, _)| key.clone())
+                else {
+                    break;
+                };
                 self.entries.remove(&oldest);
             }
         }
@@ -245,6 +251,81 @@ mod scan_tests {
         assert!(std::panic::catch_unwind(|| retry.result.get_or_init(|| panic!("scan"))).is_err());
         let recovered = cache.reserve(key, 9, false);
         assert_eq!(recovered.result.get_or_init(|| finish(9)).1.generated_at, 9);
+    }
+
+    #[test]
+    fn p2_08_stress_over_eight_distinct_keys_restores_capacity_and_isolates_windows() {
+        let mut cache = SnapshotCache::default();
+        let finish = |n| (Instant::now(), AgentTreeSnapshot { generated_at: n, ..Default::default() });
+
+        // Reserve 12 distinct keys concurrently before any complete
+        let mut pending = Vec::new();
+        for i in 1..=12u64 {
+            let k = (vec!["orca".into()], Some(format!("home-{i}")), None);
+            pending.push((i, cache.reserve(k, i, false)));
+        }
+        assert_eq!(cache.entries.len(), 12);
+
+        // Complete all 12 in-flight slots
+        for (i, scan) in pending {
+            scan.result.set(finish(i as i64)).unwrap();
+        }
+
+        // Next distinct key must restore cache capacity back to <= 8
+        let next_key = (vec!["orca".into()], Some("home-13".into()), None);
+        let next = cache.reserve(next_key, 13, false);
+        next.result.set(finish(13)).unwrap();
+        assert!(
+            cache.entries.len() <= 8,
+            "completed in-flight burst must shrink cache back to <= 8 entries, got {}",
+            cache.entries.len()
+        );
+
+        // Rapid window switching on the same full snapshot must not bleed across 24h / 7d / all
+        let now = 1_765_000_000i64;
+        let full = assemble_agent_tree(AgentTreeInput {
+            now_ts: now,
+            window_hours: None,
+            enabled_engines: vec!["orca".into()],
+            projects: vec![],
+            orca_overview: Some(OrcaOverview {
+                online: true,
+                sessions: vec![
+                    OrcaAgentSession {
+                        orca_session_id: "recent-2h".into(),
+                        state: "done".into(),
+                        title: "Recent".into(),
+                        worktree_path: "E:/code/W".into(),
+                        updated_ts: now - 2 * 3600,
+                        ..Default::default()
+                    },
+                    OrcaAgentSession {
+                        orca_session_id: "mid-3d".into(),
+                        state: "done".into(),
+                        title: "Mid".into(),
+                        worktree_path: "E:/code/W".into(),
+                        updated_ts: now - 3 * 86_400,
+                        ..Default::default()
+                    },
+                    OrcaAgentSession {
+                        orca_session_id: "old-20d".into(),
+                        state: "done".into(),
+                        title: "Old".into(),
+                        worktree_path: "E:/code/W".into(),
+                        updated_ts: now - 20 * 86_400,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let w24 = apply_window_to_snapshot(&full, Some(24));
+        let w7d = apply_window_to_snapshot(&full, Some(24 * 7));
+        let wall = apply_window_to_snapshot(&full, None);
+        assert_eq!(w24.stats.agent_count, 1);
+        assert_eq!(w7d.stats.agent_count, 2);
+        assert_eq!(wall.stats.agent_count, 3);
     }
 }
 

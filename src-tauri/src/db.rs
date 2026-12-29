@@ -85,6 +85,15 @@ pub struct TokenCacheStats {
     pub legacy_bytes: u64,
 }
 
+pub(crate) fn migrate_column(conn: &Connection, sql: &str) -> Result<(), String> {
+    match conn.execute(sql, []) {
+        Ok(_) => Ok(()),
+        Err(rusqlite::Error::SqliteFailure(_, Some(msg)))
+            if msg.starts_with("duplicate column name:") => Ok(()),
+        Err(e) => Err(format!("迁移失败 {sql}: {e}")),
+    }
+}
+
 impl Database {
     pub fn open(db_path: &Path) -> Result<Self, String> {
         let data_dir = db_path.parent().map(|p| p.to_path_buf());
@@ -217,8 +226,30 @@ impl Database {
 
     fn init_schema(&self) -> Result<(), String> {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        // Configure busy_timeout BEFORE journal_mode = WAL or any DDL so concurrent GUI/CLI
+        // startup never fails immediately with SQLITE_BUSY. Also retry transient SQLITE_BUSY
+        // during simultaneous DELETE -> WAL mode transition (where SQLite rejects simultaneous
+        // SHARED -> EXCLUSIVE lock upgrades without waiting for busy_timeout).
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| format!("设置数据库超时失败: {e}"))?;
+        let mut last_err = String::new();
+        for attempt in 0..8u64 {
+            match Self::init_schema_on(&mut conn) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.contains("database is locked") || e.contains("database table is locked") => {
+                    last_err = e;
+                    std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1)));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err)
+    }
+
+    fn init_schema_on(conn: &mut Connection) -> Result<(), String> {
         conn.execute_batch(
             r#"
+            PRAGMA busy_timeout = 5000;
             PRAGMA foreign_keys = ON;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
@@ -226,7 +257,6 @@ impl Database {
             PRAGMA mmap_size = 67108864;
             PRAGMA temp_store = MEMORY;
             PRAGMA cache_size = -16000;
-            PRAGMA busy_timeout = 5000;
 
             CREATE TABLE IF NOT EXISTS showcase_cli_cache (
                 id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL, updated INTEGER NOT NULL, payload TEXT NOT NULL
@@ -489,26 +519,26 @@ impl Database {
             "ALTER TABLE change_items ADD COLUMN sort_order INTEGER",
         ];
         for sql in migrations {
-            let _ = conn.execute(sql, []);
+            migrate_column(conn, sql)?;
         }
         // Idempotent stage consolidation: 6 stages -> 4 stages (inbox / active / standby / archived)
-        let _ = conn.execute("UPDATE projects SET stage = 'inbox' WHERE stage = 'idea'", []);
-        let _ = conn.execute(
+        conn.execute("UPDATE projects SET stage = 'inbox' WHERE stage = 'idea'", []).map_err(|e| e.to_string())?;
+        conn.execute(
             "UPDATE projects SET stage = 'standby' WHERE stage IN ('maintained', 'paused')",
             [],
-        );
-        let _ = conn.execute(
+        ).map_err(|e| e.to_string())?;
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_projects_pinned_updated ON projects(is_pinned DESC, updated_at DESC)",
             [],
-        );
-        let _ = conn.execute(
+        ).map_err(|e| e.to_string())?;
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_changes_status_order ON change_items(status, sort_order, updated_at DESC)",
             [],
-        );
-        Self::backfill_change_item_sort_order(&mut conn)?;
-        crate::session_search::init_session_search_schema(&conn)?;
+        ).map_err(|e| e.to_string())?;
+        Self::backfill_change_item_sort_order(conn)?;
+        crate::session_search::init_session_search_schema(conn)?;
         conn.execute("CREATE INDEX IF NOT EXISTS idx_session_archive_lookup ON session_search_meta(engine, session_id)", []).map_err(|e|e.to_string())?;
-        crate::telemetry::init_telemetry_schema(&conn)?;
+        crate::telemetry::init_telemetry_schema(conn)?;
         Ok(())
     }
 
@@ -582,6 +612,10 @@ impl Database {
 
     pub fn list_scan_roots(&self) -> Result<Vec<ScanRoot>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        Self::list_scan_roots_on(&conn)
+    }
+
+    fn list_scan_roots_on(conn: &Connection) -> Result<Vec<ScanRoot>, String> {
         let mut stmt = conn
             .prepare("SELECT id, path, enabled, created_at FROM scan_roots ORDER BY created_at ASC")
             .map_err(|e| e.to_string())?;
@@ -648,6 +682,10 @@ impl Database {
 
     pub fn list_ignored_directories(&self) -> Result<Vec<IgnoredDirectory>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        Self::list_ignored_directories_on(&conn)
+    }
+
+    fn list_ignored_directories_on(conn: &Connection) -> Result<Vec<IgnoredDirectory>, String> {
         let mut stmt = conn
             .prepare("SELECT id, path, reason, created_at FROM ignored_directories ORDER BY created_at DESC")
             .map_err(|e| e.to_string())?;
@@ -748,6 +786,10 @@ impl Database {
 
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>, String> {
         let conn = self.lock_read()?;
+        Self::list_projects_on(&conn)
+    }
+
+    fn list_projects_on(conn: &Connection) -> Result<Vec<ProjectRecord>, String> {
         let sql = format!("{} ORDER BY is_pinned DESC, updated_at DESC", Self::PROJECT_SELECT);
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -2710,6 +2752,10 @@ impl Database {
 
     pub fn get_settings(&self) -> Result<AppSettings, String> {
         let conn = self.lock_read()?;
+        Self::get_settings_on(&conn)
+    }
+
+    fn get_settings_on(conn: &Connection) -> Result<AppSettings, String> {
         let mut settings = AppSettings::default();
         let mut has_primary_workbench = false;
         let mut stmt = conn
@@ -3755,6 +3801,10 @@ impl Database {
 
     pub fn list_skill_custom_tags(&self) -> Result<BTreeMap<String, Vec<String>>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        Self::list_skill_custom_tags_on(&conn)
+    }
+
+    fn list_skill_custom_tags_on(conn: &Connection) -> Result<BTreeMap<String, Vec<String>>, String> {
         let mut stmt = conn
             .prepare("SELECT skill_name, tags_json FROM skill_custom_tags ORDER BY skill_name ASC")
             .map_err(|e| e.to_string())?;
@@ -4136,6 +4186,10 @@ impl Database {
 
     pub fn list_all_project_skill_provenance(&self) -> Result<Vec<ProjectSkillProvenance>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        Self::list_all_project_skill_provenance_on(&conn)
+    }
+
+    fn list_all_project_skill_provenance_on(conn: &Connection) -> Result<Vec<ProjectSkillProvenance>, String> {
         let mut stmt = conn
             .prepare(
                 "SELECT project_key, skill_name, source_kind, source_ref, write_scope, source_mtime, installed_at
@@ -4203,6 +4257,10 @@ impl Database {
 
     pub fn list_ai_presets(&self) -> Result<Vec<AiConfigPreset>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        Self::list_ai_presets_on(&conn)
+    }
+
+    fn list_ai_presets_on(conn: &Connection) -> Result<Vec<AiConfigPreset>, String> {
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, description, payload_json, created_at, updated_at
@@ -4332,7 +4390,10 @@ impl Database {
 
     pub fn list_retro_archives(&self, limit: usize) -> Result<Vec<RetroArchiveRecord>, String> {
         let conn = self.lock_read()?;
-        let cap = limit.clamp(1, 200) as i64;
+        Self::list_retro_archives_on(&conn, limit.clamp(1, 200) as i64)
+    }
+
+    fn list_retro_archives_on(conn: &Connection, cap: i64) -> Result<Vec<RetroArchiveRecord>, String> {
         let mut stmt = conn
             .prepare(
                 "SELECT id, title, start_date, end_date, mode, markdown, flags_json, created_at, updated_at
@@ -4507,6 +4568,10 @@ impl Database {
 
     pub fn list_showcase_overrides(&self) -> Result<Vec<ShowcaseOverrideRecord>, String> {
         let conn = self.lock_read()?;
+        Self::list_showcase_overrides_on(&conn)
+    }
+
+    fn list_showcase_overrides_on(conn: &Connection) -> Result<Vec<ShowcaseOverrideRecord>, String> {
         let mut stmt = conn
             .prepare(
                 "SELECT item_key, item_kind, inclusion, is_flagship, category, pitch, highlights_json, cover_image, display_name_override, group_override, updated_at
@@ -4743,6 +4808,10 @@ impl Database {
 
     pub fn list_showcase_milestones(&self) -> Result<Vec<ShowcaseMilestoneRecord>, String> {
         let conn = self.lock_read()?;
+        Self::list_showcase_milestones_on(&conn)
+    }
+
+    fn list_showcase_milestones_on(conn: &Connection) -> Result<Vec<ShowcaseMilestoneRecord>, String> {
         let mut stmt = conn
             .prepare(
                 "SELECT id, item_key, date, version, title, detail, created_at
@@ -4850,6 +4919,10 @@ impl Database {
 
     pub fn list_bookmarks(&self, entity_kind: Option<&str>) -> Result<Vec<BookmarkRecord>, String> {
         let conn = self.lock_read()?;
+        Self::list_bookmarks_on(&conn, entity_kind)
+    }
+
+    fn list_bookmarks_on(conn: &Connection, entity_kind: Option<&str>) -> Result<Vec<BookmarkRecord>, String> {
         if let Some(kind) = entity_kind.map(str::trim).filter(|k| !k.is_empty()) {
             let mut stmt = conn
                 .prepare(
@@ -5106,19 +5179,21 @@ impl Database {
     // --- Backup Export / Import ---
 
     pub fn export_backup(&self) -> Result<BackupPayload, String> {
-        let settings = self.get_settings()?;
-        let scan_roots = self.list_scan_roots()?;
-        let ignored_directories = self.list_ignored_directories()?;
-        let projects = self.list_projects()?;
-        let skill_custom_tags = self.list_skill_custom_tags()?;
-        let ai_config_presets = self.list_ai_presets()?;
-        let project_skill_provenance = self.list_all_project_skill_provenance()?;
-        let retro_archives = self.list_retro_archives(200)?;
-        let showcase_overrides = self.list_showcase_overrides()?;
-        let showcase_milestones = self.list_showcase_milestones()?;
-        let bookmarks = self.list_bookmarks(None)?;
+        // Pin all queries to one WAL snapshot, including settings and child rows.
+        let mut reader = self.lock_read()?;
+        let conn = reader.transaction().map_err(|e| e.to_string())?;
+        let settings = Self::get_settings_on(&conn)?;
+        let scan_roots = Self::list_scan_roots_on(&conn)?;
+        let ignored_directories = Self::list_ignored_directories_on(&conn)?;
+        let projects = Self::list_projects_on(&conn)?;
+        let skill_custom_tags = Self::list_skill_custom_tags_on(&conn)?;
+        let ai_config_presets = Self::list_ai_presets_on(&conn)?;
+        let project_skill_provenance = Self::list_all_project_skill_provenance_on(&conn)?;
+        let retro_archives = Self::list_retro_archives_on(&conn, -1)?;
+        let showcase_overrides = Self::list_showcase_overrides_on(&conn)?;
+        let showcase_milestones = Self::list_showcase_milestones_on(&conn)?;
+        let bookmarks = Self::list_bookmarks_on(&conn, None)?;
 
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let progress_entries = {
             let mut stmt = conn
                 .prepare("SELECT id, project_id, content, created_at, updated_at FROM progress_entries ORDER BY created_at DESC")
@@ -5149,12 +5224,13 @@ impl Database {
             rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
         };
 
-        let mut stmt = conn.prepare("SELECT key,value FROM settings WHERE key IN ('project_t3_sync_baselines','project_t3_archive_snapshots','project_stealth_archive_snapshots','archive_state_v1')").map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare("SELECT key,value FROM settings WHERE key IN ('project_t3_sync_baselines','project_t3_archive_snapshots','project_stealth_archive_snapshots','archive_state_v1','codex_auto_enabled_done','orca_auto_enabled_done')").map_err(|e| e.to_string())?;
         let archive_settings = stmt.query_map([], |row| Ok((row.get(0)?,row.get(1)?)))
             .and_then(|rows| rows.collect::<Result<_,_>>()).map_err(|e|e.to_string())?;
         Ok(BackupPayload {
             archive_settings,
             agy_archived_sessions: crate::archive::agy_rows(&conn)?,
+            orca_archived_sessions: crate::archive::orca_rows(&conn)?,
             version: 1,
             exported_at: Utc::now().to_rfc3339(),
             settings,
@@ -5174,6 +5250,7 @@ impl Database {
     }
 
     pub fn import_backup(&self, payload: BackupPayload) -> Result<(), String> {
+        payload.validate()?;
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
 
@@ -5183,12 +5260,17 @@ impl Database {
         .map_err(|e| e.to_string())?;
 
         tx.execute("DELETE FROM agy_archived_sessions", []).map_err(|e|e.to_string())?;
+        tx.execute("DELETE FROM orca_archived_sessions", []).map_err(|e| e.to_string())?;
+        for row in payload.orca_archived_sessions {
+            tx.execute("INSERT INTO orca_archived_sessions(session_id,worktree_path,archived_at) VALUES (?1,?2,?3)",
+                params![row.session_id,row.worktree_path,row.archived_at]).map_err(|e| e.to_string())?;
+        }
         for row in payload.agy_archived_sessions {
             tx.execute("INSERT INTO agy_archived_sessions(session_id,cwd,archived_at) VALUES (?1,?2,?3)",
                 params![row.session_id,row.cwd,row.archived_at]).map_err(|e|e.to_string())?;
         }
         for (key,value) in payload.archive_settings {
-            if matches!(key.as_str(), "project_t3_sync_baselines" | "project_t3_archive_snapshots" | "project_stealth_archive_snapshots" | "archive_state_v1") {
+            if matches!(key.as_str(), "project_t3_sync_baselines" | "project_t3_archive_snapshots" | "project_stealth_archive_snapshots" | "archive_state_v1" | "codex_auto_enabled_done" | "orca_auto_enabled_done") {
                 tx.execute("INSERT INTO settings(key,value) VALUES (?1,?2)", params![key,value]).map_err(|e|e.to_string())?;
             }
         }

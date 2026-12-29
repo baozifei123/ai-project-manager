@@ -154,6 +154,17 @@ pub fn mark_all_sources_dirty() {
 // Public DTOs
 // ============================================================================
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetrySourceReport {
+    /// `"ok"` | `"missing"` | `"stale"` | `"failed"`
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_since_ts: Option<i64>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetryStatus {
@@ -171,6 +182,8 @@ pub struct TelemetryStatus {
     pub orca_sessions_indexed: u64,
     pub cc_switch_hourly_rows: u64,
     pub estimated_bytes: u64,
+    #[serde(default)]
+    pub source_statuses: BTreeMap<String, TelemetrySourceReport>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -496,10 +509,10 @@ pub fn init_telemetry_schema(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("初始化遥测事实库表失败: {e}"))?;
 
     // Idempotent column migrations for existing data.db files.
-    let _ = conn.execute("ALTER TABLE telemetry_orca_sessions ADD COLUMN bot_name TEXT", []);
-    let _ = conn.execute("ALTER TABLE telemetry_orca_sessions ADD COLUMN parent_worktree_id TEXT", []);
-    let _ = conn.execute("ALTER TABLE telemetry_orca_sessions ADD COLUMN pane_key TEXT", []);
-    let _ = conn.execute("ALTER TABLE telemetry_orca_sessions ADD COLUMN parent_pane_key TEXT", []);
+    crate::db::migrate_column(conn, "ALTER TABLE telemetry_orca_sessions ADD COLUMN bot_name TEXT")?;
+    crate::db::migrate_column(conn, "ALTER TABLE telemetry_orca_sessions ADD COLUMN parent_worktree_id TEXT")?;
+    crate::db::migrate_column(conn, "ALTER TABLE telemetry_orca_sessions ADD COLUMN pane_key TEXT")?;
+    crate::db::migrate_column(conn, "ALTER TABLE telemetry_orca_sessions ADD COLUMN parent_pane_key TEXT")?;
 
     // One-time cleanup of superseded legacy token cache tables (keep DDL for backward compat).
     let cleaned_legacy: Option<String> = conn
@@ -597,21 +610,24 @@ pub fn get_telemetry_status(db: &Database) -> Result<TelemetryStatus, String> {
             orca_sessions_indexed,
             cc_switch_hourly_rows,
             estimated_bytes,
+            source_statuses: BTreeMap::new(),
         })
     })
 }
 
-pub fn clear_telemetry_tables(conn: &mut Connection) -> Result<u64, String> {
+fn clear_telemetry_tables_inner(conn: &mut Connection, include_orca: bool) -> Result<u64, String> {
     // Count primary entity rows so return value matches `TokenCacheStats.range_entry_count` 1:1.
-    let counted_tables = [
+    let mut counted_tables = vec![
         "telemetry_git_commits",
         "telemetry_claude_files",
         "telemetry_t3_threads",
         "telemetry_codex_sessions",
         "telemetry_agy_sessions",
-        "telemetry_orca_sessions",
         "telemetry_cc_switch_hourly",
     ];
+    if include_orca {
+        counted_tables.push("telemetry_orca_sessions");
+    }
     let aux_tables = [
         "telemetry_git_heads",
         "telemetry_claude_daily",
@@ -637,16 +653,20 @@ pub fn clear_telemetry_tables(conn: &mut Connection) -> Result<u64, String> {
     SYNCED_T3_ONCE.store(false, Ordering::Release);
     SYNCED_CODEX_ONCE.store(false, Ordering::Release);
     SYNCED_AGY_ONCE.store(false, Ordering::Release);
-    SYNCED_ORCA_ONCE.store(false, Ordering::Release);
+    if include_orca {
+        SYNCED_ORCA_ONCE.store(false, Ordering::Release);
+    }
     SYNCED_CC_SWITCH_ONCE.store(false, Ordering::Release);
     mark_all_sources_dirty();
     bump_telemetry_epoch();
     Ok(total)
 }
 
-/// Serializes against all per-source sync locks (canonical order), clears all ULTE tables + legacy
-/// caches, and clears in-memory hourly/job-state caches so no background sync can race with a reset.
-pub fn clear_telemetry_locked(db: &Database) -> Result<u64, String> {
+pub fn clear_telemetry_tables(conn: &mut Connection) -> Result<u64, String> {
+    clear_telemetry_tables_inner(conn, true)
+}
+
+fn clear_telemetry_locked_inner(db: &Database, include_orca: bool) -> Result<u64, String> {
     let _g1 = LOCK_GIT.lock().map_err(|e| format!("Git 遥测锁失败: {e}"))?;
     let _g2 = LOCK_CLAUDE.lock().map_err(|e| format!("Claude 遥测锁失败: {e}"))?;
     let _g3 = LOCK_T3.lock().map_err(|e| format!("T3 遥测锁失败: {e}"))?;
@@ -655,22 +675,458 @@ pub fn clear_telemetry_locked(db: &Database) -> Result<u64, String> {
     let _g5b = LOCK_ORCA.lock().map_err(|e| format!("Orca 遥测锁失败: {e}"))?;
     let _g6 = LOCK_CC_SWITCH.lock().map_err(|e| format!("cc-switch 遥测锁失败: {e}"))?;
     crate::token_usage_series::clear_in_memory_series_caches();
-    db.with_conn(clear_telemetry_tables)
+    db.with_conn(|conn| clear_telemetry_tables_inner(conn, include_orca))
+}
+
+/// Serializes against all per-source sync locks (canonical order), clears all ULTE tables + legacy
+/// caches, and clears in-memory hourly/job-state caches so no background sync can race with a reset.
+pub fn clear_telemetry_locked(db: &Database) -> Result<u64, String> {
+    clear_telemetry_locked_inner(db, true)
+}
+
+/// Atomically replaces `telemetry_orca_sessions` with a fresh online snapshot while preserving
+/// `cached_excerpt` for surviving session IDs. Only called after live official `orca` CLI succeeds.
+pub fn replace_orca_sessions_snapshot(
+    db: &Database,
+    rows: &[crate::orca::TelemetryOrcaSessionRow],
+) -> Result<usize, String> {
+    let _lock = LOCK_ORCA
+        .lock()
+        .map_err(|e| format!("Orca 遥测锁失败: {e}"))?;
+    let prev_excerpts: HashMap<String, String> = read_orca_sessions_snapshot(db)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| !r.cached_excerpt.is_empty())
+        .map(|r| (r.orca_session_id, r.cached_excerpt))
+        .collect();
+    let count = db.with_conn(|conn| {
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM telemetry_orca_sessions", [])
+            .map_err(|e| e.to_string())?;
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO telemetry_orca_sessions (
+                    orca_session_id, kind, sub_agent, repo_id, repo_name, repo_path,
+                    worktree_id, worktree_path, worktree_name, workspace_kind, bot_name, branch,
+                    is_main_worktree, is_worktree_archived, title, prompt,
+                    last_assistant_message, state, outcome, unread, is_pinned,
+                    updated_ts, last_seen_ts, cached_excerpt,
+                    parent_worktree_id, pane_key, parent_pane_key
+                 ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6,
+                    ?7, ?8, ?9, ?10, ?11, ?12,
+                    ?13, ?14, ?15, ?16,
+                    ?17, ?18, ?19, ?20, ?21,
+                    ?22, ?23, ?24,
+                    ?25, ?26, ?27
+                 )",
+            )
+            .map_err(|e| e.to_string())?;
+        for r in rows {
+            let excerpt = if !r.cached_excerpt.is_empty() {
+                r.cached_excerpt.as_str()
+            } else {
+                prev_excerpts
+                    .get(&r.orca_session_id)
+                    .map(String::as_str)
+                    .unwrap_or("")
+            };
+            stmt.execute(params![
+                r.orca_session_id,
+                r.kind,
+                r.sub_agent,
+                r.repo_id,
+                r.repo_name,
+                r.repo_path,
+                r.worktree_id,
+                r.worktree_path,
+                r.worktree_name,
+                r.workspace_kind,
+                r.bot_name,
+                r.branch,
+                if r.is_main_worktree { 1 } else { 0 },
+                if r.is_worktree_archived { 1 } else { 0 },
+                r.title,
+                r.prompt,
+                r.last_assistant_message,
+                r.state,
+                r.outcome,
+                if r.unread { 1 } else { 0 },
+                if r.is_pinned { 1 } else { 0 },
+                r.updated_ts,
+                r.last_seen_ts,
+                excerpt,
+                r.parent_worktree_id,
+                r.pane_key,
+                r.parent_pane_key,
+            ])
+            .map_err(|e| e.to_string())?;
+        }
+        drop(stmt);
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(rows.len())
+    })?;
+    SYNCED_ORCA_ONCE.store(true, Ordering::Release);
+    bump_telemetry_epoch();
+    Ok(count)
+}
+
+pub enum OrcaLiveRefreshOutcome {
+    Online(Vec<crate::orca::TelemetryOrcaSessionRow>),
+    Offline { cli_available: bool, reason: Option<String> },
+}
+
+fn refresh_orca_live_via_official_cli(
+    db: &Database,
+    projects: &[ProjectRecord],
+) -> OrcaLiveRefreshOutcome {
+    let ov = crate::orca::overview::get_orca_overview(db, None, projects, true);
+    if !ov.online {
+        return OrcaLiveRefreshOutcome::Offline {
+            cli_available: ov.cli_available,
+            reason: ov.error,
+        };
+    }
+    let parent_wt_by_id: HashMap<&str, Option<String>> = ov
+        .worktrees
+        .iter()
+        .map(|w| (w.worktree_id.as_str(), w.parent_worktree_id.clone()))
+        .collect();
+    let now_ts = Utc::now().timestamp();
+    let rows = ov
+        .sessions
+        .iter()
+        .map(|s| crate::orca::TelemetryOrcaSessionRow {
+            orca_session_id: s.orca_session_id.clone(),
+            kind: s.kind.clone(),
+            sub_agent: s.sub_agent.clone(),
+            repo_id: (!s.repo_id.is_empty()).then(|| s.repo_id.clone()),
+            repo_name: (!s.repo_name.is_empty()).then(|| s.repo_name.clone()),
+            repo_path: s.repo_path.clone(),
+            worktree_id: (!s.worktree_id.is_empty()).then(|| s.worktree_id.clone()),
+            worktree_path: (!s.worktree_path.is_empty()).then(|| s.worktree_path.clone()),
+            worktree_name: (!s.worktree_name.is_empty()).then(|| s.worktree_name.clone()),
+            workspace_kind: s.workspace_kind.clone(),
+            bot_name: s.bot_name.clone(),
+            branch: s.branch.clone(),
+            is_main_worktree: s.is_main_worktree,
+            is_worktree_archived: s.is_worktree_archived,
+            title: s.title.clone(),
+            prompt: s.prompt.clone(),
+            last_assistant_message: s.last_assistant_message.clone(),
+            state: s.state.clone(),
+            outcome: s.outcome.clone(),
+            unread: s.unread,
+            is_pinned: s.is_pinned,
+            updated_ts: s.updated_ts,
+            last_seen_ts: now_ts,
+            cached_excerpt: s.cached_excerpt.clone().unwrap_or_default(),
+            parent_worktree_id: parent_wt_by_id
+                .get(s.worktree_id.as_str())
+                .cloned()
+                .flatten(),
+            pane_key: s.pane_key.clone(),
+            parent_pane_key: s.parent_pane_key.clone(),
+        })
+        .collect();
+    OrcaLiveRefreshOutcome::Online(rows)
+}
+
+pub fn rebuild_telemetry_with_orca_refresh<F>(
+    db: &Database,
+    t3_home_override: Option<&str>,
+    orca_refresh: F,
+) -> Result<TelemetryStatus, String>
+where
+    F: FnOnce(&Database, &[ProjectRecord]) -> OrcaLiveRefreshOutcome,
+{
+    // Preserve offline `telemetry_orca_sessions` snapshot until live official Orca CLI succeeds.
+    let _ = clear_telemetry_locked_inner(db, false)?;
+    let mut statuses = BTreeMap::new();
+
+    let eff_t3_override: Option<String> = t3_home_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            db.get_settings()
+                .ok()
+                .map(|s| s.t3code_home_path.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+
+    let projects = db.list_projects()?;
+
+    match sync_git_commits(db, &projects, true) {
+        Ok(_) => {
+            statuses.insert(
+                "git".to_string(),
+                TelemetrySourceReport {
+                    status: "ok".to_string(),
+                    detail: None,
+                    stale_since_ts: None,
+                },
+            );
+        }
+        Err(e) => {
+            statuses.insert(
+                "git".to_string(),
+                TelemetrySourceReport {
+                    status: "failed".to_string(),
+                    detail: Some(e),
+                    stale_since_ts: None,
+                },
+            );
+        }
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        let claude_dir = home.join(".claude").join("projects");
+        match sync_claude_files_at(db, &claude_dir, true) {
+            Ok(s) if !s.source_exists => {
+                statuses.insert(
+                    "claude".to_string(),
+                    TelemetrySourceReport {
+                        status: "missing".to_string(),
+                        detail: Some("未发现 Claude 日志目录".to_string()),
+                        stale_since_ts: None,
+                    },
+                );
+            }
+            Ok(s) if s.failed_files > 0 => {
+                statuses.insert(
+                    "claude".to_string(),
+                    TelemetrySourceReport {
+                        status: "failed".to_string(),
+                        detail: Some(format!("{} 个 Claude 日志文件解析失败", s.failed_files)),
+                        stale_since_ts: None,
+                    },
+                );
+            }
+            Ok(_) => {
+                statuses.insert(
+                    "claude".to_string(),
+                    TelemetrySourceReport {
+                        status: "ok".to_string(),
+                        detail: None,
+                        stale_since_ts: None,
+                    },
+                );
+            }
+            Err(e) => {
+                statuses.insert(
+                    "claude".to_string(),
+                    TelemetrySourceReport {
+                        status: "failed".to_string(),
+                        detail: Some(e),
+                        stale_since_ts: None,
+                    },
+                );
+            }
+        }
+    } else {
+        statuses.insert(
+            "claude".to_string(),
+            TelemetrySourceReport {
+                status: "missing".to_string(),
+                detail: Some("无法定位用户主目录".to_string()),
+                stale_since_ts: None,
+            },
+        );
+    }
+
+    match sync_t3_threads_light(db, eff_t3_override.as_deref(), true) {
+        Ok(updated) => {
+            let t3_exists = crate::t3code::resolve_t3_home(eff_t3_override.as_deref())
+                .join("userdata")
+                .join("statev2.sqlite")
+                .is_file();
+            statuses.insert(
+                "t3".to_string(),
+                TelemetrySourceReport {
+                    status: if updated || t3_exists { "ok" } else { "missing" }.to_string(),
+                    detail: (!updated && !t3_exists).then(|| "未检测到 T3 Code 数据库".to_string()),
+                    stale_since_ts: None,
+                },
+            );
+        }
+        Err(e) => {
+            statuses.insert(
+                "t3".to_string(),
+                TelemetrySourceReport {
+                    status: "failed".to_string(),
+                    detail: Some(e),
+                    stale_since_ts: None,
+                },
+            );
+        }
+    }
+
+    match sync_codex_sessions(db, true) {
+        Ok(updated) => {
+            let codex_exists = codex::codex_home_dir().is_dir();
+            statuses.insert(
+                "codex".to_string(),
+                TelemetrySourceReport {
+                    status: if updated || codex_exists { "ok" } else { "missing" }.to_string(),
+                    detail: (!updated && !codex_exists).then(|| "未检测到 Codex 目录".to_string()),
+                    stale_since_ts: None,
+                },
+            );
+        }
+        Err(e) => {
+            statuses.insert(
+                "codex".to_string(),
+                TelemetrySourceReport {
+                    status: "failed".to_string(),
+                    detail: Some(e),
+                    stale_since_ts: None,
+                },
+            );
+        }
+    }
+
+    match sync_agy_sessions(db, true) {
+        Ok(updated) => {
+            let agy_exists = dirs::home_dir()
+                .map(|h| h.join(".gemini").join("antigravity"))
+                .is_some_and(|p| p.is_dir());
+            statuses.insert(
+                "agy".to_string(),
+                TelemetrySourceReport {
+                    status: if updated || agy_exists { "ok" } else { "missing" }.to_string(),
+                    detail: (!updated && !agy_exists).then(|| "未检测到 Antigravity 目录".to_string()),
+                    stale_since_ts: None,
+                },
+            );
+        }
+        Err(e) => {
+            statuses.insert(
+                "agy".to_string(),
+                TelemetrySourceReport {
+                    status: "failed".to_string(),
+                    detail: Some(e),
+                    stale_since_ts: None,
+                },
+            );
+        }
+    }
+
+    match orca_refresh(db, &projects) {
+        OrcaLiveRefreshOutcome::Online(rows) => match replace_orca_sessions_snapshot(db, &rows) {
+            Ok(_) => {
+                statuses.insert(
+                    "orca".to_string(),
+                    TelemetrySourceReport {
+                        status: "ok".to_string(),
+                        detail: None,
+                        stale_since_ts: None,
+                    },
+                );
+            }
+            Err(e) => {
+                statuses.insert(
+                    "orca".to_string(),
+                    TelemetrySourceReport {
+                        status: "failed".to_string(),
+                        detail: Some(e),
+                        stale_since_ts: None,
+                    },
+                );
+            }
+        },
+        OrcaLiveRefreshOutcome::Offline {
+            cli_available,
+            reason,
+        } => {
+            let cached_rows = read_orca_sessions_snapshot(db).unwrap_or_default();
+            let stale_since_ts = cached_rows
+                .iter()
+                .map(|r| r.last_seen_ts)
+                .max()
+                .filter(|&ts| ts > 0);
+            if !cached_rows.is_empty() {
+                statuses.insert(
+                    "orca".to_string(),
+                    TelemetrySourceReport {
+                        status: "stale".to_string(),
+                        detail: Some(
+                            reason.unwrap_or_else(|| "Orca 离线，已保留最后成功快照".to_string()),
+                        ),
+                        stale_since_ts,
+                    },
+                );
+            } else if !cli_available {
+                statuses.insert(
+                    "orca".to_string(),
+                    TelemetrySourceReport {
+                        status: "missing".to_string(),
+                        detail: reason.or_else(|| Some("未检测到 orca CLI".to_string())),
+                        stale_since_ts: None,
+                    },
+                );
+            } else {
+                statuses.insert(
+                    "orca".to_string(),
+                    TelemetrySourceReport {
+                        status: "failed".to_string(),
+                        detail: reason.or_else(|| Some("Orca 在线刷新失败且无离线快照".to_string())),
+                        stale_since_ts: None,
+                    },
+                );
+            }
+        }
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        let cc_db = home.join(".cc-switch").join("cc-switch.db");
+        if cc_db.is_file() {
+            match sync_cc_switch_hourly(db, &cc_db, true) {
+                Ok(_) => {
+                    statuses.insert(
+                        "cc_switch".to_string(),
+                        TelemetrySourceReport {
+                            status: "ok".to_string(),
+                            detail: None,
+                            stale_since_ts: None,
+                        },
+                    );
+                }
+                Err(e) => {
+                    statuses.insert(
+                        "cc_switch".to_string(),
+                        TelemetrySourceReport {
+                            status: "failed".to_string(),
+                            detail: Some(e),
+                            stale_since_ts: None,
+                        },
+                    );
+                }
+            }
+        } else {
+            statuses.insert(
+                "cc_switch".to_string(),
+                TelemetrySourceReport {
+                    status: "missing".to_string(),
+                    detail: Some("未检测到 cc-switch.db".to_string()),
+                    stale_since_ts: None,
+                },
+            );
+        }
+    }
+
+    let mut status = get_telemetry_status(db)?;
+    status.source_statuses = statuses;
+    Ok(status)
 }
 
 pub fn rebuild_telemetry(
     db: &Database,
     t3_home_override: Option<&str>,
 ) -> Result<TelemetryStatus, String> {
-    let _ = clear_telemetry_locked(db)?;
-    let _ = ensure_analytics_fresh(db, t3_home_override, true)?;
-    if let Some(home) = dirs::home_dir() {
-        let cc_db = home.join(".cc-switch").join("cc-switch.db");
-        if cc_db.is_file() {
-            let _ = sync_cc_switch_hourly(db, &cc_db, true);
-        }
-    }
-    get_telemetry_status(db)
+    rebuild_telemetry_with_orca_refresh(db, t3_home_override, refresh_orca_live_via_official_cli)
 }
 
 // ============================================================================
@@ -1394,6 +1850,8 @@ struct PersistedTailMsg {
 #[derive(Debug, Clone)]
 struct CachedClaudeFileRow {
     file_path: String,
+    mtime_ns: String,
+    file_size: i64,
     head_hash: Vec<u8>,
     byte_offset: u64,
     first_cwd: Option<String>,
@@ -1473,13 +1931,44 @@ fn context_max_from_model(model: &str) -> u64 {
     }
 }
 
-fn read_head_prefix(file: &mut File) -> Vec<u8> {
+/// Computes a V2 file fingerprint covering BOTH the first 64 bytes AND an FNV-1a 64-bit hash
+/// of up to 1,024 bytes immediately preceding `boundary_offset`. Detects in-place rewrites
+/// (including mid-line token edits), truncation-and-regrowth, and header mutations without
+/// requiring a DB schema migration.
+fn compute_file_fingerprint(file: &mut File, boundary_offset: u64) -> Result<Vec<u8>, String> {
     let mut head = [0u8; 64];
-    if file.seek(SeekFrom::Start(0)).is_err() {
-        return Vec::new();
+    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let head_n = file.read(&mut head).map_err(|e| e.to_string())?;
+
+    let tail_start = boundary_offset.saturating_sub(1024);
+    let tail_want = (boundary_offset - tail_start) as usize;
+    let mut tail = vec![0u8; tail_want];
+    let mut tail_read = 0usize;
+    if tail_want > 0 {
+        file.seek(SeekFrom::Start(tail_start))
+            .map_err(|e| e.to_string())?;
+        while tail_read < tail_want {
+            let n = file
+                .read(&mut tail[tail_read..])
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            tail_read += n;
+        }
+        if tail_read != tail_want {
+            return Err("无法校验文件边界指纹".to_string());
+        }
     }
-    let n = file.read(&mut head).unwrap_or(0);
-    head[..n].to_vec()
+
+    let tail_hash = fnv1a_64(&tail[..tail_read]);
+    let mut out = Vec::with_capacity(3 + 1 + head_n + 2 + 8);
+    out.extend_from_slice(b"V2:");
+    out.push(head_n as u8);
+    out.extend_from_slice(&head[..head_n]);
+    out.extend_from_slice(&(tail_read as u16).to_le_bytes());
+    out.extend_from_slice(&tail_hash.to_le_bytes());
+    Ok(out)
 }
 
 fn extract_user_text_from_parsed(parsed: &RawClaudeLine) -> Option<String> {
@@ -1530,6 +2019,8 @@ struct ClaudeFileParseOutcome {
     is_incremental: bool,
     daily_buckets: HashMap<(String, String), DailyTokenBucket>,
     changed_during_read: bool,
+    /// Checkpoint observed prior to parsing for cross-process CAS verification inside BEGIN IMMEDIATE.
+    expected_prev: Option<(String, i64, Vec<u8>, u64)>,
 }
 
 fn parse_claude_file_unified(
@@ -1540,10 +2031,18 @@ fn parse_claude_file_unified(
     mtime_secs: i64,
     prev: Option<&CachedClaudeFileRow>,
     zone: &str,
+    force_full: bool,
 ) -> Result<ClaudeFileParseOutcome, String> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let actual_len = file.metadata().map_err(|e| e.to_string())?.len();
-    let head_hash = read_head_prefix(&mut file);
+    let expected_prev = prev.map(|p| {
+        (
+            p.mtime_ns.clone(),
+            p.file_size,
+            p.head_hash.clone(),
+            p.byte_offset,
+        )
+    });
 
     let session_id = path
         .file_stem()
@@ -1551,14 +2050,21 @@ fn parse_claude_file_unified(
         .unwrap_or("unknown")
         .to_string();
 
-    let can_resume = prev.is_some_and(|p| {
-        p.timezone_key == zone
-            && !head_hash.is_empty()
-            && p.head_hash == head_hash
-            && p.byte_offset > 0
-            && p.tail_msg_states_json != "PRUNED"
-            && actual_len >= p.byte_offset
-    });
+    // Incremental resume requires:
+    // 1. Not a forced full reparse.
+    // 2. Strictly larger file length (`actual_len > p.byte_offset`) so equal-length in-place
+    //    rewrites with changed mtime ALWAYS fall back to a full reparse.
+    // 3. Matching V2 boundary fingerprint covering both file head and bytes immediately before `p.byte_offset`.
+    let can_resume = !force_full
+        && prev.is_some_and(|p| {
+            p.timezone_key == zone
+                && p.head_hash.starts_with(b"V2:")
+                && p.byte_offset > 0
+                && p.tail_msg_states_json != "PRUNED"
+                && actual_len > p.byte_offset
+                && compute_file_fingerprint(&mut file, p.byte_offset)
+                    .is_ok_and(|fp| fp == p.head_hash)
+        });
 
     if can_resume {
         let p = prev.unwrap();
@@ -1581,24 +2087,23 @@ fn parse_claude_file_unified(
         let mut daily_deltas: HashMap<(String, String), DailyTokenBucket> = HashMap::new();
         let mut cursor = p.byte_offset;
 
-        if actual_len > p.byte_offset {
-            file.seek(SeekFrom::Start(p.byte_offset))
-                .map_err(|e| e.to_string())?;
-            let mut reader = BufReader::with_capacity(64 * 1024, file);
-            let mut line = Vec::new();
-            let mut anon_seq = 0u64;
+        file.seek(SeekFrom::Start(p.byte_offset))
+            .map_err(|e| e.to_string())?;
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut line = Vec::new();
+        let mut anon_seq = 0u64;
 
-            loop {
-                line.clear();
-                let n = reader.read_until(b'\n', &mut line).map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
-                }
-                let ends_with_newline = line.last() == Some(&b'\n');
-                if !ends_with_newline {
-                    // Do not commit a partial trailing line without advancing `cursor` (prevents double-count next sync)
-                    break;
-                }
+        loop {
+            line.clear();
+            let n = reader.read_until(b'\n', &mut line).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            let ends_with_newline = line.last() == Some(&b'\n');
+            if !ends_with_newline {
+                // Do not commit a partial trailing line without advancing `cursor` (prevents double-count next sync)
+                break;
+            }
                 cursor = cursor.saturating_add(n as u64);
                 let has_usage = has_bytes(&line, b"\"usage\"");
                 let need_title = first_title.is_none() && has_bytes(&line, b"\"user\"");
@@ -1757,7 +2262,8 @@ fn parse_claude_file_unified(
                         });
                 }
             }
-        }
+        let mut file_for_fp = reader.into_inner();
+        let new_head_hash = compute_file_fingerprint(&mut file_for_fp, cursor)?;
 
         if first_title.is_none() {
             first_title = fallback_title.or_else(|| seen_skill.map(|sk| format!("[{sk}] 技能会话")));
@@ -1784,7 +2290,7 @@ fn parse_claude_file_unified(
             mtime_ns,
             file_size,
             last_active_ts: mtime_secs,
-            head_hash,
+            head_hash: new_head_hash,
             byte_offset: cursor,
             first_cwd,
             first_title,
@@ -1796,6 +2302,7 @@ fn parse_claude_file_unified(
             is_incremental: true,
             daily_buckets: daily_deltas,
             changed_during_read: changed,
+            expected_prev,
         });
     }
 
@@ -1805,6 +2312,7 @@ fn parse_claude_file_unified(
     let mut line = Vec::new();
     let mut cursor = 0u64;
     let mut line_idx = 0usize;
+    let mut parsed_non_newline_tail = false;
 
     let mut first_cwd: Option<String> = None;
     let mut first_title: Option<String> = None;
@@ -1896,6 +2404,9 @@ fn parse_claude_file_unified(
             }
             continue;
         };
+        if !ends_with_newline {
+            parsed_non_newline_tail = true;
+        }
 
         let inp = usage.input_tokens.unwrap_or(0);
         let outp = usage.output_tokens.unwrap_or(0);
@@ -1978,6 +2489,15 @@ fn parse_claude_file_unified(
             .merge_from(&msg.usage);
     }
 
+    // If a valid JSON usage line had no trailing `\n`, force cursor = 0 so any future append
+    // performs a full re-parse rather than double-counting that trailing line.
+    if parsed_non_newline_tail {
+        cursor = 0;
+    }
+
+    let mut file_for_fp = reader.into_inner();
+    let head_hash = compute_file_fingerprint(&mut file_for_fp, cursor)?;
+
     let after = fs::metadata(path).map_err(|e| e.to_string())?;
     let after_mtime = after
         .modified()
@@ -2007,6 +2527,7 @@ fn parse_claude_file_unified(
         is_incremental: false,
         daily_buckets,
         changed_during_read: changed,
+        expected_prev,
     })
 }
 
@@ -2197,7 +2718,7 @@ fn load_cached_claude_rows_for_keys(
     db.with_read_conn(|conn| {
         let mut stmt = conn
             .prepare(
-                "SELECT file_path, head_hash, byte_offset, first_cwd,
+                "SELECT file_path, mtime_ns, file_size, head_hash, byte_offset, first_cwd,
                         first_title, last_context_used, last_context_max, model,
                         malformed_lines, tail_msg_states_json, timezone_key
                  FROM telemetry_claude_files
@@ -2210,16 +2731,18 @@ fn load_cached_claude_rows_for_keys(
                 .query_row([k], |r| {
                     Ok(CachedClaudeFileRow {
                         file_path: r.get(0)?,
-                        head_hash: r.get(1).unwrap_or_default(),
-                        byte_offset: r.get::<_, i64>(2).unwrap_or(0).max(0) as u64,
-                        first_cwd: r.get(3).unwrap_or(None),
-                        first_title: r.get(4).unwrap_or(None),
-                        last_context_used: r.get::<_, Option<i64>>(5).unwrap_or(None).map(|v| v.max(0) as u64),
-                        last_context_max: r.get::<_, Option<i64>>(6).unwrap_or(None).map(|v| v.max(0) as u64),
-                        model: r.get(7).unwrap_or(None),
-                        malformed_lines: r.get::<_, i64>(8).unwrap_or(0).max(0) as u64,
-                        tail_msg_states_json: r.get(9).unwrap_or_else(|_| "[]".to_string()),
-                        timezone_key: r.get(10).unwrap_or_default(),
+                        mtime_ns: r.get(1).unwrap_or_default(),
+                        file_size: r.get::<_, i64>(2).unwrap_or(0),
+                        head_hash: r.get(3).unwrap_or_default(),
+                        byte_offset: r.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
+                        first_cwd: r.get(5).unwrap_or(None),
+                        first_title: r.get(6).unwrap_or(None),
+                        last_context_used: r.get::<_, Option<i64>>(7).unwrap_or(None).map(|v| v.max(0) as u64),
+                        last_context_max: r.get::<_, Option<i64>>(8).unwrap_or(None).map(|v| v.max(0) as u64),
+                        model: r.get(9).unwrap_or(None),
+                        malformed_lines: r.get::<_, i64>(10).unwrap_or(0).max(0) as u64,
+                        tail_msg_states_json: r.get(11).unwrap_or_else(|_| "[]".to_string()),
+                        timezone_key: r.get(12).unwrap_or_default(),
                     })
                 })
                 .optional()
@@ -2398,37 +2921,11 @@ pub fn sync_claude_files_at(
         stats.cached_files = existing_stamps.len().saturating_sub(to_parse.len()) as u32;
     }
 
-    let parsed: Vec<Result<ClaudeFileParseOutcome, String>> = to_parse
-        .into_par_iter()
-        .map(|(item, prev)| {
-            parse_claude_file_unified(
-                &item.path,
-                item.key,
-                item.mtime_ns,
-                item.file_size,
-                item.mtime_secs,
-                prev.as_ref(),
-                &zone,
-            )
-        })
-        .collect();
-
-    let mut ok_outcomes: Vec<ClaudeFileParseOutcome> = Vec::new();
-    for res in parsed {
-        match res {
-            Ok(out) => {
-                stats.parsed_files = stats.parsed_files.saturating_add(1);
-                if out.changed_during_read {
-                    stats.changing_files = stats.changing_files.saturating_add(1);
-                }
-                ok_outcomes.push(out);
-            }
-            Err(_) => stats.failed_files = stats.failed_files.saturating_add(1),
-        }
-    }
+    let mut failed_paths: Vec<PathBuf> = Vec::new();
+    let mut changing_paths: Vec<PathBuf> = Vec::new();
 
     // Prune deleted files on clean full walk OR explicit watcher delete events in dirty_subset
-    let stale_paths: Vec<String> = if full_walk && stats.source_exists && stats.failed_files == 0 {
+    let mut pending_stale_paths: Vec<String> = if full_walk && stats.source_exists && stats.failed_files == 0 {
         existing_stamps
             .keys()
             .filter(|k| !discovered_keys.contains(*k))
@@ -2438,25 +2935,88 @@ pub fn sync_claude_files_at(
         dirty_deleted_keys
     };
 
-    let changing_paths: Vec<PathBuf> = ok_outcomes
-        .iter()
-        .filter(|o| o.changed_during_read)
-        .map(|o| PathBuf::from(&o.file_path))
-        .collect();
+    let mut round_inputs = to_parse;
+    let mut round_force_full = force_full;
+    let mut any_db_written = false;
 
-    if !ok_outcomes.is_empty() || !stale_paths.is_empty() {
-        db.with_conn(|conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for attempt in 0..4usize {
+        let parsed: Vec<(PathBuf, Result<ClaudeFileParseOutcome, String>)> = round_inputs
+            .into_par_iter()
+            .map(|(item, prev)| {
+                let p = item.path.clone();
+                let res = parse_claude_file_unified(
+                    &item.path,
+                    item.key,
+                    item.mtime_ns,
+                    item.file_size,
+                    item.mtime_secs,
+                    prev.as_ref(),
+                    &zone,
+                    round_force_full,
+                );
+                (p, res)
+            })
+            .collect();
+
+        let mut ok_outcomes: Vec<ClaudeFileParseOutcome> = Vec::new();
+        for (p, res) in parsed {
+            match res {
+                Ok(out) => {
+                    if attempt == 0 {
+                        stats.parsed_files = stats.parsed_files.saturating_add(1);
+                    }
+                    if out.changed_during_read {
+                        if attempt == 0 {
+                            stats.changing_files = stats.changing_files.saturating_add(1);
+                        }
+                        changing_paths.push(PathBuf::from(&out.file_path));
+                    }
+                    ok_outcomes.push(out);
+                }
+                Err(_) => {
+                    stats.failed_files = stats.failed_files.saturating_add(1);
+                    failed_paths.push(p);
+                }
+            }
+        }
+
+        let stale_for_round = if attempt == 0 {
+            std::mem::take(&mut pending_stale_paths)
+        } else {
+            Vec::new()
+        };
+
+        if ok_outcomes.is_empty() && stale_for_round.is_empty() {
+            break;
+        }
+
+        // Cross-process CAS commit inside `BEGIN IMMEDIATE` prevents dual-process delta double-counting
+        // and prevents late stale full-writes or deletes from clobbering newer snapshots.
+        let (conflict_paths, wrote_rows) = db.with_conn(|conn| {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            let mut conflicts: Vec<String> = Vec::new();
+            let mut wrote = false;
             {
+                let mut check_cur = tx
+                    .prepare(
+                        "SELECT mtime_ns, file_size, head_hash, byte_offset, timezone_key
+                         FROM telemetry_claude_files WHERE file_path = ?1",
+                    )
+                    .map_err(|e| e.to_string())?;
                 let mut del_file = tx
                     .prepare("DELETE FROM telemetry_claude_files WHERE file_path = ?1")
                     .map_err(|e| e.to_string())?;
                 let mut del_daily = tx
                     .prepare("DELETE FROM telemetry_claude_daily WHERE file_path = ?1")
                     .map_err(|e| e.to_string())?;
-                for sp in &stale_paths {
-                    let _ = del_daily.execute([sp]);
-                    let _ = del_file.execute([sp]);
+                for sp in &stale_for_round {
+                    if !Path::new(sp).is_file() {
+                        let _ = del_daily.execute([sp]);
+                        let _ = del_file.execute([sp]);
+                        wrote = true;
+                    }
                 }
 
                 let mut upsert_file = tx
@@ -2515,6 +3075,59 @@ pub fn sync_claude_files_at(
                     .map_err(|e| e.to_string())?;
 
                 for out in ok_outcomes {
+                    let live_row: Option<(String, i64, Vec<u8>, u64, String)> = check_cur
+                        .query_row([&out.file_path], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, Vec<u8>>(2)?,
+                                r.get::<_, i64>(3)?.max(0) as u64,
+                                r.get::<_, String>(4)?,
+                            ))
+                        })
+                        .optional()
+                        .map_err(|e| e.to_string())?;
+
+                    if out.is_incremental {
+                        let matches_baseline = match (&live_row, &out.expected_prev) {
+                            (
+                                Some((cur_mtime, cur_size, cur_hash, cur_off, cur_tz)),
+                                Some((exp_mtime, exp_size, exp_hash, exp_off)),
+                            ) => {
+                                cur_mtime == exp_mtime
+                                    && cur_size == exp_size
+                                    && cur_hash == exp_hash
+                                    && cur_off == exp_off
+                                    && cur_tz == &zone
+                            }
+                            _ => false,
+                        };
+                        if !matches_baseline {
+                            conflicts.push(out.file_path);
+                            continue;
+                        }
+                    } else if !round_force_full {
+                        let live_tuple = live_row
+                            .as_ref()
+                            .map(|(m, s, h, o, _)| (m.clone(), *s, h.clone(), *o));
+                        if live_tuple != out.expected_prev {
+                            // Another process committed while we parsed.
+                            let already_current = live_row.as_ref().is_some_and(
+                                |(cur_m, cur_s, _, cur_off, cur_tz)| {
+                                    !cur_m.is_empty()
+                                        && cur_m == &out.mtime_ns
+                                        && *cur_s == out.file_size
+                                        && *cur_off >= out.byte_offset
+                                        && cur_tz == &zone
+                                },
+                            );
+                            if !already_current {
+                                conflicts.push(out.file_path);
+                            }
+                            continue;
+                        }
+                    }
+
                     // If file was actively changing mid-read, store empty mtime_ns so next read catches final bytes
                     // while still committing complete newline-terminated lines up to byte_offset.
                     let saved_mtime = if out.changed_during_read {
@@ -2573,11 +3186,77 @@ pub fn sync_claude_files_at(
                             &zone,
                         ])
                         .map_err(|e| e.to_string())?;
+                    wrote = true;
                 }
             }
             tx.commit().map_err(|e| e.to_string())?;
-            Ok(())
+            Ok((conflicts, wrote))
         })?;
+
+        if wrote_rows {
+            any_db_written = true;
+        }
+        if conflict_paths.is_empty() {
+            break;
+        }
+
+        // Re-read freshly committed checkpoints and re-parse only conflicted files.
+        round_force_full = false;
+        let fresh_prev = load_cached_claude_rows_for_keys(db, &conflict_paths).unwrap_or_default();
+        let mut next_inputs = Vec::new();
+        for key in conflict_paths {
+            let path = PathBuf::from(&key);
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if meta.len() == 0 {
+                continue;
+            }
+            let file_size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+            let (mtime_ns, mtime_secs) = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| (d.as_nanos().to_string(), d.as_secs() as i64))
+                .unwrap_or_else(|| (String::new(), 0));
+            if let Some(prev) = fresh_prev.get(&key) {
+                if !mtime_ns.is_empty()
+                    && prev.mtime_ns == mtime_ns
+                    && prev.file_size == file_size
+                    && prev.timezone_key == zone
+                {
+                    continue;
+                }
+                next_inputs.push((
+                    DiscoveredJsonl {
+                        path,
+                        key,
+                        mtime_ns,
+                        file_size,
+                        mtime_secs,
+                    },
+                    Some(prev.clone()),
+                ));
+            } else {
+                next_inputs.push((
+                    DiscoveredJsonl {
+                        path,
+                        key,
+                        mtime_ns,
+                        file_size,
+                        mtime_secs,
+                    },
+                    None,
+                ));
+            }
+        }
+        if next_inputs.is_empty() {
+            break;
+        }
+        round_inputs = next_inputs;
+    }
+
+    if any_db_written {
         bump_telemetry_epoch();
     }
 
@@ -2585,13 +3264,16 @@ pub fn sync_claude_files_at(
         if let Ok(mut tz) = last_claude_tz().lock() {
             *tz = zone;
         }
-        if !changing_paths.is_empty() {
+        if !changing_paths.is_empty() || !failed_paths.is_empty() {
             if let Ok(mut g) = dirty_claude_paths().lock() {
                 let set = g.get_or_insert_with(HashSet::new);
-                for p in changing_paths {
+                for p in changing_paths.into_iter().chain(failed_paths.into_iter()) {
                     set.insert(p);
                 }
             }
+            DIRTY_CLAUDE.store(true, Ordering::Release);
+        } else if stats.failed_files > 0 {
+            FORCE_FULL_CLAUDE_WALK.store(true, Ordering::Release);
             DIRTY_CLAUDE.store(true, Ordering::Release);
         }
         SYNCED_CLAUDE_ONCE.store(true, Ordering::Release);
@@ -5553,4 +6235,228 @@ fn orca_stream_unchanged_writes_nothing() {
     assert_eq!(changes(), baseline + 1);
     rows[0].unread = true;
     assert_eq!(upsert_orca_sessions_snapshot(&db, &rows).unwrap(), 1);
+}
+
+#[test]
+fn claude_sync_detects_same_length_in_place_rewrite_boundary_mutation_and_partial_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("ulte_p103.db")).unwrap();
+    let logs = tmp.path().join("claude_logs");
+    fs::create_dir_all(&logs).unwrap();
+    let jsonl = logs.join("rewrite-test.jsonl");
+    let day = Local::now().date_naive().format("%Y-%m-%d").to_string();
+
+    let make_line = |id: &str, out_tok: u64| {
+        format!(
+            "{{\"type\":\"assistant\",\"timestamp\":\"{day}T10:00:00Z\",\"cwd\":\"E:\\\\code\\\\Demo\",\"message\":{{\"id\":\"{id}\",\"model\":\"claude-sonnet-4\",\"usage\":{{\"input_tokens\":100,\"output_tokens\":{out_tok},\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0}}}}}}\n"
+        )
+    };
+
+    let sum_output = |db: &Database| -> (i64, i64) {
+        db.with_read_conn(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(SUM(messages),0), COALESCE(SUM(output_tokens),0) FROM telemetry_claude_daily",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap()
+    };
+
+    // 1. Initial sync: 1 message, output_tokens = 10
+    let line10 = make_line("m1", 10);
+    fs::write(&jsonl, &line10).unwrap();
+    let s1 = sync_claude_files_at(&db, &logs, false).unwrap();
+    assert_eq!(s1.parsed_files, 1);
+    assert_eq!(sum_output(&db), (1, 10));
+
+    // 2. P1-03: Same-length in-place rewrite (10 -> 90, exact same byte len & first 64 bytes) with newer mtime
+    std::thread::sleep(Duration::from_millis(30));
+    let line90 = make_line("m1", 90);
+    assert_eq!(line10.len(), line90.len());
+    assert_eq!(&line10.as_bytes()[..64], &line90.as_bytes()[..64]);
+    fs::write(&jsonl, &line90).unwrap();
+    let s2 = sync_claude_files_at(&db, &logs, false).unwrap();
+    assert_eq!(s2.parsed_files, 1);
+    assert_eq!(
+        sum_output(&db),
+        (1, 90),
+        "same-length in-place rewrite with updated mtime must fully reparse and replace old bucket"
+    );
+
+    // 3. Rewrite line1 (90 -> 25) AND append line2 (40) while keeping first 64 bytes identical:
+    //    V2 tail-boundary fingerprint at previous offset catches the rewrite!
+    std::thread::sleep(Duration::from_millis(30));
+    let combined = format!("{}{}", make_line("m1", 25), make_line("m2", 40));
+    fs::write(&jsonl, &combined).unwrap();
+    sync_claude_files_at(&db, &logs, false).unwrap();
+    assert_eq!(
+        sum_output(&db),
+        (2, 65),
+        "boundary fingerprint must catch pre-offset mutation even when file grew"
+    );
+
+    // 4. Half-written trailing line without newline -> sync -> complete line -> sync (no double count)
+    std::thread::sleep(Duration::from_millis(30));
+    let line3 = make_line("m3", 35);
+    let half = &line3[..line3.len() / 2];
+    fs::write(&jsonl, format!("{combined}{half}")).unwrap();
+    sync_claude_files_at(&db, &logs, false).unwrap();
+    assert_eq!(sum_output(&db), (2, 65));
+
+    std::thread::sleep(Duration::from_millis(30));
+    fs::write(&jsonl, format!("{combined}{line3}")).unwrap();
+    sync_claude_files_at(&db, &logs, false).unwrap();
+    assert_eq!(sum_output(&db), (3, 100));
+
+    // 5. force_full skips checkpoint and matches fresh from-scratch parse
+    let s_force = sync_claude_files_at(&db, &logs, true).unwrap();
+    assert_eq!(s_force.parsed_files, 1);
+    assert_eq!(sum_output(&db), (3, 100));
+}
+
+#[test]
+fn claude_sync_cross_process_cas_prevents_duplicate_delta_accumulation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("ulte_cas.db");
+    let db_a = Database::open(&db_path).unwrap();
+    let db_b = Database::open(&db_path).unwrap();
+    let logs = tmp.path().join("claude_logs");
+    fs::create_dir_all(&logs).unwrap();
+    let jsonl = logs.join("cas-race.jsonl");
+    let day = Local::now().date_naive().format("%Y-%m-%d").to_string();
+
+    let l1 = format!(
+        "{{\"type\":\"assistant\",\"timestamp\":\"{day}T10:00:00Z\",\"cwd\":\"E:\\\\code\\\\Cas\",\"message\":{{\"id\":\"m1\",\"model\":\"claude-sonnet-4\",\"usage\":{{\"input_tokens\":50,\"output_tokens\":10}}}}}}\n"
+    );
+    let l2 = format!(
+        "{{\"type\":\"assistant\",\"timestamp\":\"{day}T10:01:00Z\",\"cwd\":\"E:\\\\code\\\\Cas\",\"message\":{{\"id\":\"m2\",\"model\":\"claude-sonnet-4\",\"usage\":{{\"input_tokens\":50,\"output_tokens\":40}}}}}}\n"
+    );
+
+    // Seed initial line into shared DB
+    fs::write(&jsonl, &l1).unwrap();
+    sync_claude_files_at(&db_a, &logs, false).unwrap();
+
+    // Capture old checkpoint as Process B would observe before Process A commits
+    let key = jsonl.to_string_lossy().to_string();
+    let stale_prev = load_cached_claude_rows_for_keys(&db_b, std::slice::from_ref(&key))
+        .unwrap()
+        .remove(&key)
+        .unwrap();
+
+    // Append line 2 on disk
+    std::thread::sleep(Duration::from_millis(30));
+    fs::write(&jsonl, format!("{l1}{l2}")).unwrap();
+
+    // Process A syncs line 2 -> commits offset2 and 2 msgs / 50 output_tokens
+    sync_claude_files_at(&db_a, &logs, false).unwrap();
+
+    // Verify a stale incremental outcome computed against `stale_prev` detects CAS mismatch
+    // (would have double-counted to 3 msgs / 90 without CAS) and Process B's sync converges to (2, 50)
+    let meta = fs::metadata(&jsonl).unwrap();
+    let mtime_ns = meta
+        .modified()
+        .unwrap()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+        .to_string();
+    let stale_out = parse_claude_file_unified(
+        &jsonl,
+        key.clone(),
+        mtime_ns,
+        meta.len() as i64,
+        Utc::now().timestamp(),
+        Some(&stale_prev),
+        &timezone_key(),
+        false,
+    )
+    .unwrap();
+    assert!(stale_out.is_incremental);
+    let live = load_cached_claude_rows_for_keys(&db_b, std::slice::from_ref(&key))
+        .unwrap()
+        .remove(&key)
+        .unwrap();
+    assert_ne!(
+        Some((live.mtime_ns, live.file_size, live.head_hash, live.byte_offset)),
+        stale_out.expected_prev,
+        "CAS baseline must detect that another process already advanced the checkpoint"
+    );
+
+    // Syncing again from db_b converges to exact (2, 50), never (3, 90)
+    sync_claude_files_at(&db_b, &logs, false).unwrap();
+    let (msgs, out_tok): (i64, i64) = db_a
+        .with_read_conn(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(SUM(messages),0), COALESCE(SUM(output_tokens),0) FROM telemetry_claude_daily",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    assert_eq!((msgs, out_tok), (2, 50));
+}
+
+#[test]
+fn rebuild_telemetry_preserves_orca_offline_snapshot_and_reports_per_source_status() {
+    let db = Database::open_in_memory().unwrap();
+    let seeded = vec![
+        crate::orca::TelemetryOrcaSessionRow {
+            orca_session_id: "orca-1".into(),
+            title: "Offline Session 1".into(),
+            last_seen_ts: 1_700_000_111,
+            cached_excerpt: "preserved excerpt".into(),
+            ..Default::default()
+        },
+        crate::orca::TelemetryOrcaSessionRow {
+            orca_session_id: "orca-2".into(),
+            title: "Offline Session 2".into(),
+            last_seen_ts: 1_700_000_222,
+            ..Default::default()
+        },
+    ];
+    upsert_orca_sessions_snapshot(&db, &seeded).unwrap();
+
+    // 1. Offline rebuild MUST preserve cached Orca rows and report status="stale" with stale_since_ts
+    let offline_status = rebuild_telemetry_with_orca_refresh(
+        &db,
+        Some("Z:/ai-pm-nonexistent-t3-home"),
+        |_db, _projects| OrcaLiveRefreshOutcome::Offline {
+            cli_available: false,
+            reason: Some("未检测到 orca CLI".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(offline_status.orca_sessions_indexed, 2);
+    let orca_rep = offline_status
+        .source_statuses
+        .get("orca")
+        .expect("orca source status must be present");
+    assert_eq!(orca_rep.status, "stale");
+    assert_eq!(orca_rep.stale_since_ts, Some(1_700_000_222));
+    assert_eq!(read_orca_sessions_snapshot(&db).unwrap().len(), 2);
+
+    // 2. Online rebuild replaces Orca rows cleanly once official CLI succeeds and preserves surviving excerpt
+    let online_status = rebuild_telemetry_with_orca_refresh(
+        &db,
+        Some("Z:/ai-pm-nonexistent-t3-home"),
+        |_db, _projects| {
+            OrcaLiveRefreshOutcome::Online(vec![crate::orca::TelemetryOrcaSessionRow {
+                orca_session_id: "orca-1".into(),
+                title: "Refreshed Session 1".into(),
+                last_seen_ts: 1_700_009_999,
+                cached_excerpt: String::new(),
+                ..Default::default()
+            }])
+        },
+    )
+    .unwrap();
+    assert_eq!(online_status.orca_sessions_indexed, 1);
+    assert_eq!(online_status.source_statuses["orca"].status, "ok");
+    let after = read_orca_sessions_snapshot(&db).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].orca_session_id, "orca-1");
+    assert_eq!(after[0].cached_excerpt, "preserved excerpt");
 }

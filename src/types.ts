@@ -958,6 +958,7 @@ export interface AutostartStatus {
   taskName: string;
 }
 
+/** 文件导入和快照恢复均返回覆盖前的安全副本。 */
 export interface BackupSnapshot {
   filename: string;
   path: string;
@@ -1168,6 +1169,7 @@ export interface AgentSessionEntry {
   isProtectedSession: boolean;
   isProtectedByProject: boolean;
   isProtected: boolean;
+  forkParentSessionId?: string | null;
 }
 
 export interface HiddenAgentEntry {
@@ -1396,6 +1398,10 @@ export interface AgySessionEntry {
   isPinned?: boolean;
   note?: string | null;
   isUnread?: boolean;
+  parentConversationId?: string | null;
+  spawnerConversationId?: string | null;
+  nestingDepth?: number;
+  agentName?: string | null;
 }
 
 export interface AgyTrustOverview {
@@ -1903,6 +1909,7 @@ export interface T3ThreadEntry {
   isSnoozed: boolean;
   snoozedUntil: string | null;
   isSubagent: boolean;
+  parentThreadId?: string | null;
   branch: string | null;
   worktreePath: string | null;
   itemCount: number;
@@ -2701,6 +2708,12 @@ export interface RankingsSnapshot {
   sessions: SessionRankRecord[];
 }
 
+export interface TelemetrySourceReport {
+  status: "ok" | "missing" | "stale" | "failed" | string;
+  detail?: string | null;
+  staleSinceTs?: number | null;
+}
+
 export interface TelemetryStatus {
   epoch: number;
   schemaVersion: string;
@@ -2715,6 +2728,7 @@ export interface TelemetryStatus {
   orcaSessionsIndexed?: number;
   ccSwitchHourlyRows: number;
   estimatedBytes: number;
+  sourceStatuses?: Record<string, TelemetrySourceReport>;
 }
 
 export interface RetroFlagItem {
@@ -3140,6 +3154,16 @@ export interface OrcaRepoEntry {
   hiddenAt?: number | null;
 }
 
+export interface OrcaSubagentNode {
+  id: string;
+  title: string;
+  state: "working" | "blocked" | "waiting" | "done" | string;
+  outcome?: string | null;
+  agentType?: string | null;
+  toolName?: string | null;
+  updatedTs?: number;
+}
+
 export interface OrcaWorktreeEntry {
   worktreeId: string;
   repoId: string;
@@ -3151,6 +3175,8 @@ export interface OrcaWorktreeEntry {
   workspaceKind: string;
   botName?: string | null;
   isBotHome?: boolean;
+  parentWorktreeId?: string | null;
+  childWorktreeIds?: string[];
   isMainWorktree: boolean;
   isArchived: boolean;
   isPinned: boolean;
@@ -3204,6 +3230,7 @@ export interface OrcaAgentSession {
   projectName: string | null;
   projectPath: string | null;
   cachedExcerpt: string | null;
+  children?: OrcaSubagentNode[];
 }
 
 export interface OrcaMainWorktreeFingerprint {

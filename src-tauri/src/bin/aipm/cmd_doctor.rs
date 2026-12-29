@@ -265,17 +265,27 @@ pub fn handle_doctor(
         let started = std::time::Instant::now();
         let st = telemetry::rebuild_telemetry(db, t3_home.as_deref())?;
         let elapsed_ms = started.elapsed().as_millis() as u64;
+        let has_failed = st.source_statuses.values().any(|s| s.status == "failed");
+        let has_stale = st.source_statuses.values().any(|s| s.status == "stale");
         let val = json!({
-            "ok": true,
+            "ok": !has_failed,
+            "rebuilt": !has_failed,
+            "partial": has_failed || has_stale,
             "action": "rebuild_telemetry",
             "elapsedMs": elapsed_ms,
+            "sources": st.source_statuses,
             "telemetry": st,
         });
+        let orca_note = st
+            .source_statuses
+            .get("orca")
+            .map(|s| format!("Orca {}({})", st.orca_sessions_indexed, s.status))
+            .unwrap_or_else(|| format!("Orca {}", st.orca_sessions_indexed));
         print_output(
             as_json,
             &val,
             &format!(
-                "已重建 ULTE 遥测事实库（耗时 {} ms）：Git {} 仓/{} 提交 · Claude {} 文件/{} 日桶 · T3 {} · Codex {} · AGY {} · cc-switch {} 小时桶（约 {:.1} KB）",
+                "已重建 ULTE 遥测事实库（耗时 {} ms）：Git {} 仓/{} 提交 · Claude {} 文件/{} 日桶 · T3 {} · Codex {} · AGY {} · {} · cc-switch {} 小时桶（约 {:.1} KB）",
                 elapsed_ms,
                 st.git_repos_indexed,
                 st.git_commits_indexed,
@@ -284,6 +294,7 @@ pub fn handle_doctor(
                 st.t3_threads_indexed,
                 st.codex_sessions_indexed,
                 st.agy_sessions_indexed,
+                orca_note,
                 st.cc_switch_hourly_rows,
                 st.estimated_bytes as f64 / 1024.0
             ),

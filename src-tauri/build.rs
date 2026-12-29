@@ -6,7 +6,15 @@ fn main() {
     // bundled resource `target/release/aipm.exe` exists before cargo compiles `--bin aipm`.
     // Touching a placeholder when absent breaks the chicken-and-egg cycle; `pnpm build:installer`
     // always builds `--release --bin aipm` to overwrite it with the real binary.
-    if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
+    if std::env::var("PROFILE").as_deref() == Ok("debug") {
+        // tauri-build copies bundled resources into target/debug. A release placeholder
+        // must never replace Cargo's debug CLI (including during a shared-target test).
+        let mut config: serde_json::Value = std::env::var("TAURI_CONFIG")
+            .map(|raw| serde_json::from_str(&raw).expect("invalid TAURI_CONFIG"))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        config["bundle"]["resources"]["target/release/aipm.exe"] = serde_json::Value::Null;
+        std::env::set_var("TAURI_CONFIG", config.to_string());
+    } else if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
         let release_dir = PathBuf::from(manifest_dir).join("target").join("release");
         let _ = fs::create_dir_all(&release_dir);
         let res_path = release_dir.join("aipm.exe");

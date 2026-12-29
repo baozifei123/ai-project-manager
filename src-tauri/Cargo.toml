@@ -19,6 +19,7 @@ name = "aipm"
 path = "src/bin/aipm/main.rs"
 
 [build-dependencies]
+serde_json = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]

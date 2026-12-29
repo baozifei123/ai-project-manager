@@ -470,20 +470,25 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
         "remove" => {
             let projects = db.list_projects()?;
             let target = args.get("project").or_else(|| args.positionals.first().map(|s| s.as_str()));
-            let p = require_project(&projects, target)?;
+            let raw = target.map(str::trim).filter(|s| !s.is_empty()).ok_or("请提供项目 ID、完整路径或唯一名称")?;
+            let id = crate::cmd_archive::resolve_project(&projects, raw)?;
+            let p = projects.iter().find(|p| p.id == id).ok_or("项目不存在")?;
             let label = project_label(p);
             if args.has("dry-run") {
+                let changes = db.list_change_items(&p.id)?.len();
+                let progress = db.list_progress_entries(&p.id)?.len();
                 let val = json!({
                     "ok": true,
                     "dryRun": true,
                     "action": "remove_project_from_manager",
+                    "changeItems": changes, "progressEntries": progress,
                     "project": { "id": p.id, "name": label, "path": p.path },
                     "note": "仅从管理器移除并加入忽略名单，不会删除任何磁盘文件"
                 });
                 print_output(
                     as_json,
                     &val,
-                    &format!("[预演] 将从管理器移除「{label}」({}) 并加入忽略名单（不删磁盘文件）", p.path),
+                    &format!("[预演] 将从管理器移除「{label}」({}) 并加入忽略名单（含 {changes} 条待改、{progress} 条进展，不删磁盘文件）", p.path),
                 );
                 return Ok(());
             }

@@ -529,7 +529,7 @@ pub fn sync_projects_to_sessions(
         ai_pm_projects
     };
 
-    if !dry_run && crate::archive::retry(db, home_override)? {
+    if !dry_run && crate::archive::retry_selected(db, home_override, target_project_ids)? {
         if let Some(app) = app { let _ = tauri::Emitter::emit(app, "t3-state-changed", ()); }
     }
     let pending = crate::archive::pending_ids(db)?;

@@ -2204,6 +2204,7 @@ pub fn run() {
             commands::list_backup_snapshots,
             commands::create_backup_snapshot,
             commands::restore_backup_snapshot,
+            // File I/O runs on blocking workers. Import returns the pre-restore snapshot.
             commands::export_backup_to_file,
             commands::import_backup_from_file,
             commands::get_git_workflow,

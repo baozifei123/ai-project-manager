@@ -24,21 +24,21 @@ pub fn root_help() -> &'static str {
   todo      待改项（需求/Bug）列表/新增/改状态/删除
   log       项目进展日志记录与查询
   stats     本地 Token 统计、多口径排行榜与 ULTE 遥测索引状态
-  search    四引擎会话全文检索（Claude / Antigravity / Codex / T3 Code）
-  ai        项目 AI 配置画像只读诊断（Claude / Antigravity / Codex）
-  doctor    全局环境体检（DB / 扫描根 / 四引擎就绪度 / 信任状态 / 伴生 CLI / 遗留 MCP）
+  search    五引擎会话全文检索（Claude / Antigravity / Codex / T3 Code / Orca）
+  ai        项目 AI 配置画像、更新雷达、资产治理与主力工作台模式切换
+  doctor    全局环境体检（DB / 扫描根 / 五引擎就绪度 / 信任状态 / 伴生 CLI / 遗留 MCP）
   cli       本机项目伴生 CLI 台账巡检、绑定/解绑与 --help 探测
-  archive   四引擎项目与会话归档、取消归档、归档超期
+  archive   五引擎项目与会话归档、取消归档、归档超期（支持 --dry-run）
   fav       本地收藏夹查询/添加/移除（精选会话与项目星标，纯本地不干扰外部置顶）
-  backup    全量配置/项目/待改/进展 JSON 备份导出与还原（不含敏感密钥）
+  backup    全量配置/项目/待改/进展 JSON 备份导出与还原（不含敏感密钥，导入前自动安全快照）
   report    生成指定天数的阶段工作复盘报告（Markdown / 文本 / JSON）
   digest    四维只读全局每日巡检摘要（资产更新 / CLI / 交付提醒 / 空闲 Worktree）
-  batch     跨项目受控批量命令执行（支持 --stage / --group / --dry-run 预演）
+  batch     跨项目受控批量命令执行（支持 --stage / --group / --projects / --dry-run 预演）
   sync      按项目阶段/隐藏/置顶同步 T3 Code 与 Claude 隐身
-  restore   恢复项目及随项目收纳的四引擎会话
+  restore   恢复项目及随项目收纳的五引擎会话
   stealth   Claude Agent 隐身保险箱查询/隐身/恢复/清理 tmp 缓存
   t3        T3 Code 项目/线程/摘要/Worktree 深度治理
-  orca      Orca 多 Agent 工作台只读查询（status / list / read，走官方 CLI + ULTE 离线快照）
+  orca      Orca 多 Agent 工作台控制面（status/list/read/quotas 只读；sync/cleanup 可写，支持 --dry-run）
 
 查看子模块详细帮助:
   aipm <模块> --help"#
@@ -57,7 +57,7 @@ pub fn module_help(module: &str) -> &'static str {
   add     <dir-path> [--stage active|...]        手动纳管本地目录
   remove  <id|name|path> [--dry-run]             从管理器移除并加入忽略名单（绝不删磁盘文件）
   residues                                       只读检测缓存残留和关联工作树
-  scan    [--dry-run]                            统一扫描根目录与四引擎近期会话并自动纳管新项目"#
+  scan    [--dry-run]                            统一扫描根目录与多引擎近期会话并自动纳管新项目（不带 --dry-run 会写库）"#
         }
         "todo" => {
             r#"aipm todo - 待改项管理
@@ -169,10 +169,10 @@ pub fn module_help(module: &str) -> &'static str {
              [--restore [--restore-stage inbox|active|standby]]
              [--dry-run] [--json] [--t3-home <路径>]
 
-项目和会话可重复指定或用逗号分隔。引擎为 t3、claude、agy、codex。
+项目和会话可重复指定或用逗号分隔。引擎为 t3、claude、agy、codex、orca。
 默认归档，--restore 取消归档。--stale-days 按天归档超期会话，可用 --project 限定范围。
 aipm archive --stale-days 30 --sessions-only --dry-run
-aipm archive --session t3:abc,codex:def --restore --dry-run"#
+aipm archive --session t3:abc,codex:def,orca:ghi --restore --dry-run"#
         }
         "backup" => {
             r#"aipm backup - 本地配置与项目数据 JSON 备份/还原
@@ -215,7 +215,7 @@ aipm archive --session t3:abc,codex:def --restore --dry-run"#
   aipm restore [<id|name|path>] [--dry-run]
 
 说明:
-  恢复项目及随项目收纳的 T3、Claude、Codex 和 AGY 会话。没有快照时仅恢复项目。
+  恢复项目及随项目收纳的 T3、Claude、Codex、AGY 和 Orca 会话。没有快照时仅恢复项目。
   运行中的会话会跳过。T3 离线时记录待同步操作。"#
         }
         "stealth" => {
@@ -276,18 +276,18 @@ aipm archive --session t3:abc,codex:def --restore --dry-run"#
   - 收藏纯本地存储在 SQLite 中，不污染外部引擎置顶状态，跨归档常驻（项目亦可用 aipm project update --star|--unstar）。"#
         }
         "orca" => {
-            r#"aipm orca - Orca 多 Agent 工作台控制面（Phase 1）
+            r#"aipm orca - Orca 多 Agent 工作台控制面
 
 子命令:
-  status  [--orca-cli <path>] [--json]                     检测 Orca CLI 与运行态，汇总本地 Repo/Worktree/会话数
+  status  [--orca-cli <path>] [--json]                     [只读] 检测 Orca CLI 与运行态，汇总本地 Repo/Worktree/会话数
   list    [--project <target>] [--state working|blocked|waiting|done] [--all] [--offline] [--json]
-                                                           列出 Orca 会话（在线走官方 CLI，离线回落 ULTE 快照）
-  read    <session-id> [--limit 20] [--json]               读取指定 Orca 会话最近对话（离线降级展示缓存摘要）
+                                                           [只读] 列出 Orca 会话（在线走官方 CLI，离线回落 ULTE 快照）
+  read    <session-id> [--limit 20] [--json]               [只读] 读取指定 Orca 会话最近对话（离线降级展示缓存摘要）
   sync    [--stage active|active_and_standby|standby|all] [--sync-visibility]
           [--group g1,g2] [--projects p1,p2] [--dry-run] [--json]
-                                                           将选中/指定阶段项目幂等登记进 Orca，可选按阶段联动 hide/unhide 侧边栏
-  cleanup [rules|preview|run] [--dry-run] [--json]         查看 Orca 原生清理规则、预演或执行安全清理（遵守 any-local-files 保护）
-  quotas  [--json]                                         透传 Orca 实时多账号配额读数（Antigravity / Codex 5h 与周配额）"#
+                                                           [可写] 将选中/指定阶段项目幂等登记进 Orca，可选按阶段联动 hide/unhide 侧边栏（建议先 --dry-run）
+  cleanup [rules|preview|run] [--dry-run] [--json]         [rules/preview 只读；run 可写] 查看 Orca 原生清理规则、预演或执行官方 cleanup run（遵守 any-local-files 保护）
+  quotas  [--json]                                         [只读] 透传 Orca 实时多账号配额读数（Antigravity / Codex 5h 与周配额）"#
         }
         _ => root_help(),
     }

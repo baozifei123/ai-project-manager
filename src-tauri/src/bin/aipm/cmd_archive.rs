@@ -6,7 +6,7 @@ use ai_project_manager_lib::{
 };
 use serde_json::json;
 
-fn resolve_project(projects: &[ProjectRecord], raw: &str) -> Result<String, String> {
+pub(super) fn resolve_project(projects: &[ProjectRecord], raw: &str) -> Result<String, String> {
     let path = path_key(raw);
     if let Some(p) = projects
         .iter()
@@ -22,8 +22,11 @@ fn resolve_project(projects: &[ProjectRecord], raw: &str) -> Result<String, Stri
                 .is_some_and(|s| s.to_lowercase() == name)
     });
     let first = found.next().ok_or_else(|| format!("找不到项目「{raw}」"))?;
-    if found.next().is_some() {
-        return Err(format!("项目「{raw}」重名，请指定 ID 或完整路径"));
+    let mut found = found.peekable();
+    if found.peek().is_some() {
+        let candidates = std::iter::once(first).chain(found)
+            .map(|p| format!("{} ({})", p.id, p.path)).collect::<Vec<_>>().join(", ");
+        return Err(format!("项目「{raw}」重名，请指定 ID 或完整路径: {candidates}"));
     }
     Ok(first.id.clone())
 }

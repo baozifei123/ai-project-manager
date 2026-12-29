@@ -134,8 +134,12 @@ approved = true
 enabled = true
 "#
             .to_string()
-        } else {
+        } else if sample.contains("[[hooks.") {
             format!("# adversarial-canary-comment-999\n{sample}")
+        } else {
+            format!(
+                "# adversarial-canary-comment-999\n{sample}\n\n[[hooks.SessionStart]]\ncommand = \"echo hi\"\n\n[[hooks.PostToolUse]]\ncommand = \"echo done\"\n"
+            )
         };
 
         let cfg_path = sb.dir.join("config.toml");
