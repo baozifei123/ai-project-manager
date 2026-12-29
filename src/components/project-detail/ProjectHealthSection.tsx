@@ -343,7 +343,7 @@ export function ProjectHealthSection({
                         type="button"
                         data-testid="detail-create-agents-init-btn"
                         onClick={onCreateAiInit}
-                        title={`使用当前默认引擎（${effLabel}）扫描仓库并生成通用的 AGENTS.md 与 @AGENTS.md 指针`}
+                        title={`使用当前默认引擎（${effLabel}）扫描仓库并生成通用的 AGENTS.md`}
                         className="w-full rounded-lg border border-violet-500/35 bg-violet-500/10 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
                       >
                         用 {effLabel} 初始化 AGENTS.md

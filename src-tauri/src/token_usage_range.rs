@@ -1344,6 +1344,12 @@ mod tests {
                 .map(|p| norm_path_lower(&p.to_string_lossy())),
             Some(norm_path_lower(&repo_root.to_string_lossy()))
         );
+        {
+            let mut cache = worktree_main_repo_cache().lock().unwrap();
+            let entry = cache.get_mut(&norm_path_lower(&live_str)).unwrap();
+            entry.0 = Instant::now() - WORKTREE_MAIN_REPO_CACHE_TTL;
+        }
+        assert_eq!(resolve_git_worktree_main_repo(&live_str), first);
     }
 
     #[test]

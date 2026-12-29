@@ -4287,6 +4287,21 @@ mod tests {
     use super::*;
     use uuid::Uuid;
 
+    #[test]
+    fn subagent_snapshot_observes_in_place_metadata_updates() {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("slug/session/subagents");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("agent-a.meta.json");
+        fs::write(&file, r#"{"name":"old"}"#).unwrap();
+        let ids = HashSet::from(["session".to_string()]);
+        assert_eq!(scan_claude_subagents_at(temp.path(), &ids)[0].name, "old");
+        fs::OpenOptions::new().write(true).open(&file).unwrap()
+            .write_all(br#"{"name":"new"}"#).unwrap();
+        assert_eq!(scan_claude_subagents_at(temp.path(), &ids)[0].name, "new");
+    }
+
     fn make_temp_claude_env() -> (PathBuf, StealthPaths) {
         let root = std::env::temp_dir().join(format!("ai-pm-stealth-test-{}", Uuid::new_v4()));
         let paths = StealthPaths::from_claude_dir(&root);

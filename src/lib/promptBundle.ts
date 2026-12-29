@@ -191,7 +191,7 @@ export function buildInitCreatePrompt(project: ProjectView): string {
     "   - 顶部写明「**演进优先原则**」（明确本文件仅作入口名片与防踩坑指引，不是开发禁令；用户提出重构或新能力时直接推进）；",
     "   - 只写 4 样：① 一句话定位 ② 实测验证命令 ③ 测试不易兜底的 2~4 条核心底线 ④ 权威文档与按需参考入口；",
     "   - 避免写死易过期的版本号、测试/功能计数或大段源码文件清单；若确有复杂双代/底层暗坑，下沉到 `docs/AGENT_REFERENCE.md` 并在根目录留一行按需指针；",
-    "3. 在项目根目录同时创建/维护薄指针文件 `CLAUDE.md`，内容仅保留 `@AGENTS.md` 指针（使 Claude Code 与 Codex / Antigravity / T3 共用单一事实源，避免双份文档漂移）；",
+    "3. 仅生成 `AGENTS.md`，保留已有用户规则，不创建或修改 `CLAUDE.md`；",
     "4. 完成后简要总结生成的章节与行数（不要自动 git commit，由我确认）。",
   ];
   return lines.join("\n");
@@ -227,7 +227,7 @@ export function buildInitRefreshPrompt(project: ProjectView): string {
   );
   if (ai.hasAgentsMd && ai.hasClaudeMd && !ai.claudeMdPointsToAgents) {
     lines.push(
-      "4. 当前仓库同时存在 `AGENTS.md` 与非指针版 `CLAUDE.md`：请以 `AGENTS.md` 作为单一事实来源，如无特殊差异可建议将 `CLAUDE.md` 简化为 `@AGENTS.md`；"
+      "4. 当前仓库同时存在 `AGENTS.md` 与非指针版 `CLAUDE.md`：请以 `AGENTS.md` 作为单一事实来源，保留现有 `CLAUDE.md` 内容；"
     );
     lines.push(
       "5. 改完后简明列出具体更新了哪些条目（不要自动 git commit，由我确认）。"

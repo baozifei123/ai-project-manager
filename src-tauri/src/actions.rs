@@ -1658,29 +1658,15 @@ pub fn sync_release_policy_to_project_claude_md(
         return Err("项目目录不存在".to_string());
     }
     let agents_path = dir.join("AGENTS.md");
-    let claude_path = dir.join("CLAUDE.md");
-    // Prefer AGENTS.md as the universal single source of truth; fall back to existing
-    // legacy CLAUDE.md if AGENTS.md does not exist yet.
-    let (target_name, target_path, create_claude_pointer) = if agents_path.is_file() {
-        ("AGENTS.md", agents_path, false)
-    } else if claude_path.is_file() {
-        ("CLAUDE.md", claude_path.clone(), false)
-    } else {
-        ("AGENTS.md", agents_path, true)
-    };
-
-    let existing = if target_path.is_file() {
-        fs::read_to_string(&target_path).map_err(|e| format!("读取 {target_name} 失败: {e}"))?
+    let existing = if agents_path.is_file() {
+        fs::read_to_string(&agents_path).map_err(|e| format!("读取 AGENTS.md 失败: {e}"))?
     } else {
         String::new()
     };
     let block = render_release_policy_markdown(keep_versions.clamp(1, 20));
     let updated = upsert_policy_block_in_markdown(&existing, &block);
-    fs::write(&target_path, updated).map_err(|e| format!("写入项目 {target_name} 失败: {e}"))?;
-    if create_claude_pointer && !claude_path.exists() {
-        let _ = fs::write(&claude_path, "@AGENTS.md\n");
-    }
-    Ok(format!("已将发布规范写入本项目 {target_name}"))
+    fs::write(&agents_path, updated).map_err(|e| format!("写入项目 AGENTS.md 失败: {e}"))?;
+    Ok("已将发布规范写入本项目 AGENTS.md".to_string())
 }
 
 pub fn remove_release_policy_from_project_claude_md(project_path: &str) -> Result<String, String> {
@@ -1775,8 +1761,6 @@ pub fn create_project_scaffold(
         let initial_md = format!("# {title}\n");
         fs::write(target.join("AGENTS.md"), initial_md)
             .map_err(|e| format!("创建 AGENTS.md 失败: {e}"))?;
-        fs::write(target.join("CLAUDE.md"), "@AGENTS.md\n")
-            .map_err(|e| format!("创建 CLAUDE.md 指针失败: {e}"))?;
         let _ = sync_release_policy_to_project_claude_md(&target_str, keep_versions)?;
     }
 
@@ -2618,11 +2602,14 @@ mod tests {
         assert!(created_path.join(".gitignore").is_file());
         assert!(created_path.join(".claude/settings.json").is_file());
         assert!(created_path.join("AGENTS.md").is_file());
-        assert!(created_path.join("CLAUDE.md").is_file());
-        assert_eq!(
-            fs::read_to_string(created_path.join("CLAUDE.md")).unwrap().trim(),
-            "@AGENTS.md"
-        );
+        assert!(!created_path.join("CLAUDE.md").exists());
+
+        let legacy = tempfile::tempdir().unwrap();
+        let claude = legacy.path().join("CLAUDE.md");
+        fs::write(&claude, "user rules").unwrap();
+        sync_release_policy_to_project_claude_md(legacy.path().to_str().unwrap(), 3).unwrap();
+        assert_eq!(fs::read_to_string(claude).unwrap(), "user rules");
+        assert!(legacy.path().join("AGENTS.md").is_file());
 
         // Add another key alongside worktree.bgIsolation, then remove bgIsolation and verify other key survives
         fs::write(

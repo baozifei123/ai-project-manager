@@ -264,8 +264,8 @@ export function DeliveryPanel({
 
   const handleRemoveProjectPolicy = () => {
     onConfirm({
-      title: "从本项目 CLAUDE.md 移除发布规范区块",
-      description: `将移除 ${view.path}\\CLAUDE.md 中由管理器插入的发布规范标记区块，保留文件内所有其他内容。`,
+      title: "移除本项目的发布规范区块",
+      description: `将移除 ${view.path} 下 AGENTS.md 和 CLAUDE.md 中由管理器插入的发布规范标记区块，保留文件内所有其他内容。`,
       confirmLabel: "移除规范区块",
       danger: true,
       onConfirm: async () => {
@@ -790,7 +790,7 @@ export function DeliveryPanel({
               <button
                 disabled={busyAction !== null}
                 onClick={handleSyncProjectPolicy}
-                title="将你的版本与发布规范按需写入本项目 CLAUDE.md（不污染全局）"
+                title="将你的版本与发布规范按需写入本项目 AGENTS.md（不污染全局）"
                 className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium ${
                   delivery.releasePolicyInClaudeMd
                     ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
@@ -806,7 +806,7 @@ export function DeliveryPanel({
                 <button
                   disabled={busyAction !== null}
                   onClick={handleRemoveProjectPolicy}
-                  title="从本项目 CLAUDE.md 移除发布规范区块"
+                  title="移除本项目的发布规范区块"
                   className="rounded-md border border-[var(--border-hairline)] px-1.5 py-1 text-[11px] text-[var(--text-muted)] hover:border-rose-500/40 hover:text-rose-500"
                 >
                   移除规范

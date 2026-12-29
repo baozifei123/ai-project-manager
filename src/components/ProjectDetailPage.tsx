@@ -650,7 +650,7 @@ export function ProjectDetailPage({
         "初始化 AGENTS.md 项目上下文"
       );
       onToast(
-        `已通过 ${engineDisplayName(engine)} 下发 AGENTS.md 初始化指令（含 @AGENTS.md 指针）`,
+        `已通过 ${engineDisplayName(engine)} 下发 AGENTS.md 初始化指令`,
         "success"
       );
     } catch (err) {
