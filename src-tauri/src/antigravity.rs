@@ -1645,7 +1645,7 @@ fn mcp_details(
             .get("command")
             .and_then(Value::as_str)
             .map(ToString::to_string);
-        let args = val
+        let args: Vec<String> = val
             .get("args")
             .and_then(Value::as_array)
             .map(|arr| {
@@ -1675,13 +1675,13 @@ fn mcp_details(
         items.push(AgyMcpServerDetail {
             name: summary.name,
             transport: summary.transport,
-            target_summary: summary.target_summary,
+            target_summary: url.clone().or_else(|| command.clone()).unwrap_or(summary.target_summary),
             scope: summary.scope,
             enabled: summary.enabled,
             group: summary.group,
             estimated_tokens: summary.estimated_always_on_tokens as usize,
             command,
-            args,
+            args: display_args(&args),
             url,
             env_keys,
             header_keys,
@@ -2842,6 +2842,17 @@ pub fn upsert_agy_mcp_server_at(
                 .and_then(Value::as_object),
             next_val.as_object_mut(),
         ) {
+            if let (Some(old_args), Some(new_args)) = (
+                old_obj.get("args").and_then(Value::as_array),
+                new_obj.get_mut("args").and_then(Value::as_array_mut),
+            ) {
+                let raw: Vec<_> = old_args.iter().map(|v| v.as_str().unwrap_or_default().to_owned()).collect();
+                for (i, display) in display_args(&raw).iter().enumerate() {
+                    if new_args.get(i).and_then(Value::as_str) == Some(display) {
+                        new_args[i] = old_args[i].clone();
+                    }
+                }
+            }
             // An unchanged redacted URL from the editor must not erase private query parameters.
             if let Some(original) = old_obj
                 .get("url")

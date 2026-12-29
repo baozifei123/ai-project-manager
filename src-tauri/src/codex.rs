@@ -1008,7 +1008,10 @@ fn codex_mcp_details(doc: &DocumentMut) -> Vec<CodexMcpServerDetail> {
                 .clone()
                 .or_else(|| command.clone())
                 .unwrap_or_else(|| "继承全局".into());
-            let args = Vec::new();
+            let args: Vec<_> = t.get("args").and_then(Item::as_array).into_iter()
+                .flat_map(|values| values.iter().filter_map(TomlValue::as_str))
+                .map(str::to_owned).collect();
+            let args = crate::antigravity::display_args(&args);
             mcp_servers.push(CodexMcpServerDetail {
                 name: name.to_string(),
                 transport,

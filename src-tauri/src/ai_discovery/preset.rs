@@ -457,9 +457,18 @@ fn three_engine_merge_align_reset_and_legacy_scope() {
         })
         .unwrap()
     };
+    fs::create_dir_all(home.join(".cc-switch")).unwrap();
+    let cc = rusqlite::Connection::open(home.join(".cc-switch/cc-switch.db")).unwrap();
+    cc.execute_batch(r#"CREATE TABLE mcp_servers(id TEXT, name TEXT, server_config TEXT);
+        INSERT INTO mcp_servers VALUES('one','cc','{"command":"cc-switch"}'),('two','shared','{"command":"loses-to-local"}');"#).unwrap();
+    fs::write(
+        project.join(".mcp.json"),
+        r#"{"mcpServers":{"cc":{"command":"loses-to-cc-switch"}}}"#,
+    )
+    .unwrap();
     let preset = save(
         "three",
-        json!({"includeMcp":true,"enabledLocalMcps":["shared"],"agyMcps":["shared"],"codexMcps":["shared"]}),
+        json!({"includeMcp":true,"enabledLocalMcps":["shared"],"agyMcps":["shared"],"codexMcps":["shared","cc"]}),
     );
     let apply = |id: &str, mode: &str| {
         apply_ai_preset_with_home(&db, path, id, "local", mode, Some(home)).unwrap()
@@ -471,6 +480,10 @@ fn three_engine_merge_align_reset_and_legacy_scope() {
     let config = project.join(".codex/config.toml");
     assert!(!config.exists());
     apply(&preset.id, "merge");
+    assert_eq!(
+        codex::raw_mcps(&config).unwrap()["cc"]["command"],
+        "cc-switch"
+    );
     assert_eq!(
         codex::raw_mcps(&config).unwrap()["shared"]["command"],
         "local"

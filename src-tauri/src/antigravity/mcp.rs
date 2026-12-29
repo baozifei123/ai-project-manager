@@ -295,3 +295,64 @@ fn coexistence_preserves_new_definitions_old_files_and_global_bucket() {
         "global"
     );
 }
+
+/// Preserve argument boundaries and never send credential-bearing flags to the editor.
+pub(crate) fn display_args(args: &[String]) -> Vec<String> {
+    let mut hide_next = false;
+    args.iter()
+        .map(|arg| {
+            let lower = arg.to_ascii_lowercase();
+            let hide = hide_next;
+            hide_next = matches!(
+                lower.as_str(),
+                "--header"
+                    | "-h"
+                    | "bearer"
+                    | "--api-key"
+                    | "--apikey"
+                    | "--api_key"
+                    | "--token"
+                    | "--password"
+                    | "--secret"
+                    | "--access-token"
+            );
+            if hide
+                || lower.contains("authorization:")
+                || crate::claude_config::sanitize_hook_summary("command", arg)
+                    .contains("[REDACTED]")
+            {
+                "[REDACTED]".into()
+            } else if arg.contains("://") {
+                sanitize_url_for_edit(arg)
+            } else {
+                arg.clone()
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn snapshot_details_mask_arguments_without_overwriting_them_on_edit() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let project = home.to_str().unwrap();
+    let original = json!({"command":"node","args":["--token","fixture-token","https://host/x?key=fixture-key"]});
+    upsert_agy_mcp_server_at(home, project, "global", "demo", &original).unwrap();
+    toggle_agy_mcp_server_at(home, project, "global", "demo", false).unwrap();
+    let profile = inspect_project_agy_profile_at(home, project);
+    let item = &profile.global_mcp_details[0];
+    assert!(!serde_json::to_string(item).unwrap().contains("fixture-"));
+    upsert_agy_mcp_server_at(
+        home,
+        project,
+        "global",
+        "demo",
+        &json!({"command":"node","args":item.args}),
+    )
+    .unwrap();
+    toggle_agy_mcp_server_at(home, project, "global", "demo", true).unwrap();
+    assert_eq!(
+        read(&agy_global_mcp_config_path_at(home)).unwrap()["mcpServers"]["demo"],
+        original
+    );
+}
