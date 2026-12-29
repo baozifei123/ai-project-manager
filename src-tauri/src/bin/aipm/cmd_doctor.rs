@@ -182,6 +182,30 @@ fn handle_clean_legacy_mcp(
     Ok(())
 }
 
+fn project_path_hygiene<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = std::collections::HashMap::new();
+    let mut issues = Vec::new();
+    for path in paths {
+        let key = ai_project_manager_lib::models::path_key(path);
+        if path.trim().replace('/', "\\").starts_with(r"\\?\") {
+            issues.push(format!("扩展路径前缀 {path}"));
+        }
+        if let Some(previous) = seen.insert(key, path) {
+            issues.push(format!("重复路径 {previous} / {path}"));
+        }
+        if ai_project_manager_lib::discovery::is_engine_scratch_path(path) {
+            issues.push(format!("引擎临时目录 {path}"));
+        }
+    }
+    issues
+}
+
+#[test]
+fn path_hygiene_reports_duplicates_and_scratch() {
+    let paths = [r"\\?\C:\Code", r"c:\code", r"D:\Documents\codex\a", r"E:\.orca\bots"];
+    assert_eq!(project_path_hygiene(paths.into_iter()).len(), 4);
+}
+
 pub fn handle_doctor(
     db: &Database,
     db_path: &Path,
@@ -370,6 +394,10 @@ pub fn handle_doctor(
         .count();
 
     let mut warnings: Vec<String> = Vec::new();
+    let hygiene = project_path_hygiene(projects.iter().map(|p| p.path.as_str()));
+    if !hygiene.is_empty() {
+        warnings.push(format!("project_path_hygiene：{}。请备份后人工核对，重新定位或移除重复登记。", hygiene.join("、")));
+    }
     if missing_projects > 0 {
         warnings.push(format!("{missing_projects} 个已纳管项目本地目录缺失"));
     }
@@ -414,6 +442,7 @@ pub fn handle_doctor(
     let orca_cli = orca::get_orca_status(orca_override.as_deref());
     let val = json!({
         "ok": true,
+        "projectPathHygiene": hygiene,
         "database": {
             "path": db_path.to_string_lossy(),
             "bytes": db_bytes,

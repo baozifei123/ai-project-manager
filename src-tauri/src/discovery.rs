@@ -253,6 +253,24 @@ pub(crate) fn build_excluded_subtrees(
     out
 }
 
+/// Match entire components, including redirected Documents and non-default home drives.
+pub fn is_engine_scratch_path(path: &str) -> bool {
+    let key = format!("{}\\", path_key(path));
+    [r"\.orca\bots\", r"\documents\codex\", r"\orca\workspaces\",
+     r"\appdata\roaming\orca\chat-scratch\", r"\appdata\roaming\orca\agy-sessions\"]
+        .iter().any(|part| key.contains(part))
+}
+
+#[test]
+fn rejects_redirected_and_runtime_paths_only_at_boundaries() {
+    for path in [r"D:\OneDrive\Documents\Codex\project", r"Z:\.orca\bots",
+        r"Z:\.orca\bots\x", r"C:\AppData\Roaming\Orca\chat-scratch",
+        r"C:\AppData\Roaming\Orca\agy-sessions\a", r"D:\orca\workspaces\x"] {
+        assert!(is_engine_scratch_path(path));
+    }
+    assert!(!is_engine_scratch_path(r"D:\Documents\CodexTools"));
+}
+
 /// Check whether `path` should be excluded as a noise, system, hidden, container, or worktree path.
 pub(crate) fn check_noise_or_container_path(
     path: &Path,
@@ -325,7 +343,7 @@ pub(crate) fn check_noise_or_container_path(
         || key.contains("\\system volume information")
         || key.contains("\\appdata\\local\\temp")
         || key.contains("\\.t3\\worktrees")
-        || key.contains("\\orca\\workspaces")
+        || is_engine_scratch_path(&key)
     {
         return Some("system_or_engine_dir");
     }

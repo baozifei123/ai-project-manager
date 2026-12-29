@@ -2510,6 +2510,12 @@ pub struct UpdateChangeItemInput {
 
 pub fn normalize_display_path(raw: &str) -> String {
     let replaced = raw.trim().replace('/', "\\");
+    let replaced = match replaced.strip_prefix(r"\\?\") {
+        Some(rest) if rest.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(r"UNC\")) =>
+            format!(r"\\{}", &rest[4..]),
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
+        _ => replaced,
+    };
     if replaced.len() == 3 && replaced.ends_with(":\\") {
         return replaced;
     }
@@ -2522,18 +2528,15 @@ pub fn normalize_display_path(raw: &str) -> String {
 }
 
 pub fn path_key(raw: &str) -> String {
-    let key = normalize_display_path(raw).to_lowercase();
-    if let Some(unc) = key.strip_prefix(r"\\?\unc\") {
-        return format!(r"\\{unc}");
-    }
-    if let Some(drive) = key.strip_prefix(r"\\?\") {
-        if drive.as_bytes().get(1) == Some(&b':') {
-            return normalize_display_path(drive);
-        }
-    }
-    key
+    normalize_display_path(raw).to_lowercase()
 }
 
+#[test]
+fn verbatim_display_preserves_case_and_roots() {
+    assert_eq!(normalize_display_path(r"\\?\C:\"), r"C:\");
+    assert_eq!(normalize_display_path(r"\\?\D:\中文\App\"), r"D:\中文\App");
+    assert_eq!(normalize_display_path(r"\\?\uNc\Server\Share\"), r"\\Server\Share");
+}
 
 impl ProjectRecord {
     pub fn is_archived(&self) -> bool {

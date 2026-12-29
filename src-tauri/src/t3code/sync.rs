@@ -15,7 +15,7 @@ fn parse_iso_to_epoch_secs(iso: &str) -> Option<i64> {
 
 fn is_noise_t3_dir(path: &str) -> bool {
     let norm = path_key(path).replace('\\', "/");
-    if norm.is_empty() {
+    if norm.is_empty() || crate::discovery::is_engine_scratch_path(path) {
         return true;
     }
     if norm.contains("/.t3/worktrees") || norm.contains("/appdata/local/temp") {
