@@ -1145,7 +1145,7 @@ pub struct PresetApplyPreview {
     pub align_mode: String, // "merge" | "align"
     pub diffs: Vec<PresetDiffItem>,
     #[serde(default)]
-    pub unchanged_mcps: std::collections::BTreeMap<String,usize>,
+    pub unchanged_mcps: std::collections::BTreeMap<String, usize>,
     pub estimated_token_delta: i64,
     pub current_total_tokens: u64,
     pub projected_total_tokens: u64,
@@ -2523,8 +2523,13 @@ pub struct UpdateChangeItemInput {
 pub fn normalize_display_path(raw: &str) -> String {
     let replaced = raw.trim().replace('/', "\\");
     let replaced = match replaced.strip_prefix(r"\\?\") {
-        Some(rest) if rest.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(r"UNC\")) =>
-            format!(r"\\{}", &rest[4..]),
+        Some(rest)
+            if rest
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case(r"UNC\")) =>
+        {
+            format!(r"\\{}", &rest[4..])
+        }
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
         _ => replaced,
     };
@@ -2547,7 +2552,10 @@ pub fn path_key(raw: &str) -> String {
 fn verbatim_display_preserves_case_and_roots() {
     assert_eq!(normalize_display_path(r"\\?\C:\"), r"C:\");
     assert_eq!(normalize_display_path(r"\\?\D:\中文\App\"), r"D:\中文\App");
-    assert_eq!(normalize_display_path(r"\\?\uNc\Server\Share\"), r"\\Server\Share");
+    assert_eq!(
+        normalize_display_path(r"\\?\uNc\Server\Share\"),
+        r"\\Server\Share"
+    );
 }
 
 impl ProjectRecord {

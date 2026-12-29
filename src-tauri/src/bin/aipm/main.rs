@@ -62,9 +62,20 @@ fn run() -> Result<(), (String, bool)> {
     }
 
     let db_path = resolve_db_path(parsed_all.get("db"));
-    let preview = module=="ai" && rest.first().is_some_and(|s| s=="apply-preset") && parsed_all.has("dry-run");
-    let db = if preview { Database::open_read_only(&db_path) } else { Database::open(&db_path) }
-        .map_err(|e| (format!("打开数据库失败 ({}): {e}", db_path.display()), as_json))?;
+    let preview = module == "ai"
+        && rest.first().is_some_and(|s| s == "apply-preset")
+        && parsed_all.has("dry-run");
+    let db = if preview {
+        Database::open_read_only(&db_path)
+    } else {
+        Database::open(&db_path)
+    }
+    .map_err(|e| {
+        (
+            format!("打开数据库失败 ({}): {e}", db_path.display()),
+            as_json,
+        )
+    })?;
 
     let result = match module {
         "archive" => cmd_archive::handle_archive(&db, &parsed_all, as_json),

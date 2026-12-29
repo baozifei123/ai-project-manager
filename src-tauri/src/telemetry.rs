@@ -2038,7 +2038,13 @@ fn parse_claude_file_unified(
     zone: &str,
     force_full: bool,
 ) -> Result<ClaudeFileParseOutcome, String> {
-    let DiscoveredJsonl { ref path, key, mtime_ns, file_size, mtime_secs } = input;
+    let DiscoveredJsonl {
+        ref path,
+        key,
+        mtime_ns,
+        file_size,
+        mtime_secs,
+    } = input;
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let actual_len = file.metadata().map_err(|e| e.to_string())?.len();
     let expected_prev = prev.map(CachedClaudeFileRow::checkpoint);
@@ -2953,12 +2959,7 @@ pub fn sync_claude_files_at(
             .into_par_iter()
             .map(|(item, prev)| {
                 let p = item.path.clone();
-                let res = parse_claude_file_unified(
-                    item,
-                    prev.as_ref(),
-                    &zone,
-                    force_full,
-                );
+                let res = parse_claude_file_unified(item, prev.as_ref(), &zone, force_full);
                 (p, res)
             })
             .collect();

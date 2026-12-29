@@ -259,3 +259,39 @@ fn physical_disable_and_isolated_migration() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn coexistence_preserves_new_definitions_old_files_and_global_bucket() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let repo = home.join("demo");
+    let path = repo.to_str().unwrap();
+    fs::create_dir_all(&repo).unwrap();
+    let old = old_dir(path);
+    let dir = agy_project_mcp_plugin_dir(path);
+    upsert_agy_mcp_server_at(home, path, "project", "same", &json!({"command":"new"})).unwrap();
+    upsert_agy_mcp_server_at(home, path, "global", "same", &json!({"command":"global"})).unwrap();
+    toggle_agy_mcp_server_at(home, path, "global", "same", false).unwrap();
+    fs::create_dir_all(&old).unwrap();
+    fs::write(
+        old.join("mcp_config.json"),
+        r#"{"mcpServers":{"same":{"command":"old"},"other":{"command":"node"}}}"#,
+    )
+    .unwrap();
+    fs::write(old.join("custom.txt"), "preserve").unwrap();
+    migrate_legacy_agy_project_mcps_at(home, path).unwrap();
+    assert!(!old.exists());
+    assert!(dir.join("legacy-backup/custom.txt").exists());
+    let cfg = project_entries(path).unwrap();
+    assert_eq!(cfg["same"]["command"], "new");
+    assert_eq!(cfg["other"]["command"], "node");
+    assert_eq!(
+        disabled_entries(home, "global").unwrap()["same"]["command"],
+        "global"
+    );
+    toggle_agy_mcp_server_at(home, path, "global", "same", true).unwrap();
+    assert_eq!(
+        read(&agy_global_mcp_config_path_at(home)).unwrap()["mcpServers"]["same"]["command"],
+        "global"
+    );
+}

@@ -272,6 +272,27 @@ fn parses_repo_hidden_state_and_validates_visibility_args() {
         updated_at: String::new(),
     };
     assert!(!should_hide_in_orca(&proj));
+    proj.stage = LifecycleStage::Inbox;
+    assert!(should_hide_in_orca(&proj));
+    assert_eq!(
+        super::stage_command(&proj, &repos).unwrap(),
+        Some(build_repo_visibility_args("id:r1", true).unwrap())
+    );
+    // Other visible repositories never substitute for a missing managed project.
+    assert!(super::stage_command(&proj, &repos[1..]).unwrap().is_none());
+    let mut other = proj.clone();
+    other.path = "E:/code/b".into();
+    other.stage = LifecycleStage::Active;
+    assert_eq!(
+        super::stage_command(&other, &repos).unwrap(),
+        Some(build_repo_visibility_args("id:r2", false).unwrap())
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    other.path = tmp.path().to_string_lossy().into_owned();
+    assert_eq!(
+        super::stage_command(&other, &repos).unwrap().unwrap()[1],
+        "add"
+    );
     proj.stage = LifecycleStage::Standby;
     assert!(should_hide_in_orca(&proj));
     proj.stage = LifecycleStage::Archived;

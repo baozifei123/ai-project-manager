@@ -45,7 +45,8 @@ impl StealthPaths {
     }
 
     pub fn default_user() -> Result<Self, String> {
-        let home = crate::claude_config::home_dir().ok_or_else(|| "无法获取用户主目录".to_string())?;
+        let home =
+            crate::claude_config::home_dir().ok_or_else(|| "无法获取用户主目录".to_string())?;
         Ok(Self::from_claude_dir(&home.join(".claude")))
     }
 }

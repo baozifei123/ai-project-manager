@@ -3,8 +3,8 @@ use crate::claude_config::{
     estimate_skill_tokens_for_mode, home_dir, inspect_project_ai_profile_with_home,
     load_plugin_catalog_stats, parse_markdown_frontmatter, prune_empty_map_key,
     read_enabled_plugins_map, read_json_object, read_settings_object_strict,
-    read_skill_overrides_map, settings_path_for_scope,
-    summarize_mcp_entry, write_json_atomically_with_backup,
+    read_skill_overrides_map, settings_path_for_scope, summarize_mcp_entry,
+    write_json_atomically_with_backup,
 };
 use crate::db::Database;
 use crate::models::{
@@ -1738,13 +1738,24 @@ fn build_builtin_presets(profile: &ProjectAiProfile) -> Vec<AiConfigPreset> {
     let mut audit_local_mcps: Vec<String> = profile
         .dormant_mcps
         .iter()
-        .filter(|m| m.group == "qcc")
+        .filter(|m| matches!(m.group.as_str(), "qcc" | "finance"))
         .map(|m| m.name.clone())
         .collect();
     audit_local_mcps.sort();
 
-    let dev: Vec<_> = profile.global_mcps.iter().filter(|m| !dev_disabled_mcps.contains(&m.name)).map(|m|m.name.clone()).collect();
-    let mut audit:Vec<_>=profile.global_mcps.iter().chain(&profile.dormant_mcps).filter(|m|matches!(m.group.as_str(),"finance"|"qcc")).map(|m|m.name.clone()).collect();
+    let dev: Vec<_> = profile
+        .global_mcps
+        .iter()
+        .filter(|m| !dev_disabled_mcps.contains(&m.name))
+        .map(|m| m.name.clone())
+        .collect();
+    let mut audit: Vec<_> = profile
+        .global_mcps
+        .iter()
+        .chain(&profile.dormant_mcps)
+        .filter(|m| matches!(m.group.as_str(), "finance" | "qcc"))
+        .map(|m| m.name.clone())
+        .collect();
     audit.sort();
     audit.dedup();
     let ts = "2026-01-01T00:00:00Z".to_string();
@@ -1871,9 +1882,12 @@ pub fn batch_apply_ai_preset(
     }
 
     for (name, path) in valid_projects {
-        match apply_ai_preset_with_home(db,&path,preset_id,write_scope,align_mode,None) {
-            Ok(_) => report.succeeded+=1,
-            Err(e) => { report.failed+=1; report.errors.push(format!("{name}: {e}")); }
+        match apply_ai_preset_with_home(db, &path, preset_id, write_scope, align_mode, None) {
+            Ok(_) => report.succeeded += 1,
+            Err(e) => {
+                report.failed += 1;
+                report.errors.push(format!("{name}: {e}"));
+            }
         }
     }
     Ok(report)
@@ -1884,12 +1898,18 @@ fn resolve_preset_by_id(
     profile: &ProjectAiProfile,
     preset_id: &str,
 ) -> Result<AiConfigPreset, String> {
-    let mut presets=build_builtin_presets(profile);
+    let mut presets = build_builtin_presets(profile);
     presets.extend(db.list_ai_presets()?);
-    if let Some(p)=presets.iter().find(|p|p.id==preset_id){return Ok(p.clone());}
-    let mut matches=presets.into_iter().filter(|p|p.name==preset_id);
-    let preset=matches.next().ok_or_else(|| format!("未找到配置预设：{preset_id}"))?;
-    if matches.next().is_some(){return Err("预设名称重复，请使用 ID".into())}
+    if let Some(p) = presets.iter().find(|p| p.id == preset_id) {
+        return Ok(p.clone());
+    }
+    let mut matches = presets.into_iter().filter(|p| p.name == preset_id);
+    let preset = matches
+        .next()
+        .ok_or_else(|| format!("未找到配置预设：{preset_id}"))?;
+    if matches.next().is_some() {
+        return Err("预设名称重复，请使用 ID".into());
+    }
     Ok(preset)
 }
 
@@ -1917,25 +1937,45 @@ pub fn preview_apply_ai_preset_with_home(
     align_mode: &str, // "merge" | "align"
     home_override: Option<&Path>,
 ) -> Result<PresetApplyPreview, String> {
-    run_preset(db,project_path,preset_id,write_scope,align_mode,home_override,PresetOptions::default())
+    run_preset(
+        db,
+        project_path,
+        preset_id,
+        write_scope,
+        align_mode,
+        home_override,
+        PresetOptions::default(),
+    )
 }
 
-pub fn run_preset(db:&Database, project_path:&str, preset_id:&str, write_scope:&str, align_mode:&str, home_override:Option<&Path>, options:PresetOptions<'_>)->Result<PresetApplyPreview,String>{
-    let proj_dir=Path::new(project_path);
-    if !proj_dir.is_dir(){return Err("项目目录不存在".into())}
-    if !matches!(align_mode,"merge"|"align"){return Err("模式必须是 merge 或 align".into())}
-    let profile=inspect_project_ai_profile_with_home(project_path,home_override)?;
-    let mut preset=resolve_preset_by_id(db,&profile,preset_id)?;
-    let align=align_mode=="align" || preset.id=="builtin:reset-global";
-    let mut diffs=Vec::new();
-    let mut projected_profile=profile.clone();
-    if !options.includes("claude"){
-        preset.payload.include_skills=false;
-        preset.payload.include_plugins=false;
-        preset.payload.include_behavior=false;
+pub fn run_preset(
+    db: &Database,
+    project_path: &str,
+    preset_id: &str,
+    write_scope: &str,
+    align_mode: &str,
+    home_override: Option<&Path>,
+    options: PresetOptions<'_>,
+) -> Result<PresetApplyPreview, String> {
+    let proj_dir = Path::new(project_path);
+    if !proj_dir.is_dir() {
+        return Err("项目目录不存在".into());
     }
-    let plan=preset::McpPlan::new(project_path,home_override,&preset,align,&options)?;
-    plan.preview(&mut projected_profile,&mut diffs);
+    if !matches!(align_mode, "merge" | "align") {
+        return Err("模式必须是 merge 或 align".into());
+    }
+    let profile = inspect_project_ai_profile_with_home(project_path, home_override)?;
+    let mut preset = resolve_preset_by_id(db, &profile, preset_id)?;
+    let align = align_mode == "align" || preset.id == "builtin:reset-global";
+    let mut diffs = Vec::new();
+    let mut projected_profile = profile.clone();
+    if !options.includes("claude") {
+        preset.payload.include_skills = false;
+        preset.payload.include_plugins = false;
+        preset.payload.include_behavior = false;
+    }
+    let plan = preset::McpPlan::new(project_path, home_override, &preset, align, &options)?;
+    plan.preview(&mut projected_profile, &mut diffs);
 
     // 2. Skills (skillOverrides in target write_scope)
     if preset.payload.include_skills {
@@ -2088,8 +2128,11 @@ pub fn run_preset(db:&Database, project_path:&str, preset_id:&str, write_scope:&
 
     if options.write {
         plan.apply()?;
-        if preset.payload.include_skills || preset.payload.include_plugins || preset.payload.include_behavior {
-            apply_preset_settings(proj_dir,&preset,write_scope,align)?;
+        if preset.payload.include_skills
+            || preset.payload.include_plugins
+            || preset.payload.include_behavior
+        {
+            apply_preset_settings(proj_dir, &preset, write_scope, align)?;
         }
     }
     Ok(PresetApplyPreview {
@@ -2113,12 +2156,35 @@ pub fn apply_ai_preset_with_home(
     align_mode: &str,
     home_override: Option<&Path>,
 ) -> Result<String, String> {
-    let result=run_preset(db,project_path,preset_id,write_scope,align_mode,home_override,PresetOptions{write:true,..Default::default()})?;
-    let skipped=result.diffs.iter().filter(|d|matches!(d.action.as_str(),"missing_source"|"unsupported_sse")).count();
-    Ok(format!("已套用预设「{}」，跳过 {} 项",result.preset_name,skipped))
+    let result = run_preset(
+        db,
+        project_path,
+        preset_id,
+        write_scope,
+        align_mode,
+        home_override,
+        PresetOptions {
+            write: true,
+            ..Default::default()
+        },
+    )?;
+    let skipped = result
+        .diffs
+        .iter()
+        .filter(|d| matches!(d.action.as_str(), "missing_source" | "unsupported_sse"))
+        .count();
+    Ok(format!(
+        "已套用预设「{}」，跳过 {} 项",
+        result.preset_name, skipped
+    ))
 }
 
-fn apply_preset_settings(proj_dir:&Path,preset:&AiConfigPreset,write_scope:&str,align:bool)->Result<(),String>{
+fn apply_preset_settings(
+    proj_dir: &Path,
+    preset: &AiConfigPreset,
+    write_scope: &str,
+    align: bool,
+) -> Result<(), String> {
     // 2. Apply settings[.local].json changes in a single atomic backup+write
     if preset.payload.include_skills || preset.payload.include_plugins || preset.payload.include_behavior
     {

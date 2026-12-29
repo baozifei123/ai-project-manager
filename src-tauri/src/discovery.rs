@@ -256,16 +256,27 @@ pub(crate) fn build_excluded_subtrees(
 /// Match entire components, including redirected Documents and non-default home drives.
 pub fn is_engine_scratch_path(path: &str) -> bool {
     let key = format!("{}\\", path_key(path));
-    [r"\.orca\bots\", r"\documents\codex\", r"\orca\workspaces\",
-     r"\appdata\roaming\orca\chat-scratch\", r"\appdata\roaming\orca\agy-sessions\"]
-        .iter().any(|part| key.contains(part))
+    [
+        r"\.orca\bots\",
+        r"\documents\codex\",
+        r"\orca\workspaces\",
+        r"\appdata\roaming\orca\chat-scratch\",
+        r"\appdata\roaming\orca\agy-sessions\",
+    ]
+    .iter()
+    .any(|part| key.contains(part))
 }
 
 #[test]
 fn rejects_redirected_and_runtime_paths_only_at_boundaries() {
-    for path in [r"D:\OneDrive\Documents\Codex\project", r"Z:\.orca\bots",
-        r"Z:\.orca\bots\x", r"C:\AppData\Roaming\Orca\chat-scratch",
-        r"C:\AppData\Roaming\Orca\agy-sessions\a", r"D:\orca\workspaces\x"] {
+    for path in [
+        r"D:\OneDrive\Documents\Codex\project",
+        r"Z:\.orca\bots",
+        r"Z:\.orca\bots\x",
+        r"C:\AppData\Roaming\Orca\chat-scratch",
+        r"C:\AppData\Roaming\Orca\agy-sessions\a",
+        r"D:\orca\workspaces\x",
+    ] {
         assert!(is_engine_scratch_path(path));
     }
     assert!(!is_engine_scratch_path(r"D:\Documents\CodexTools"));
@@ -636,6 +647,15 @@ pub(crate) fn evaluate_discovery_candidates(input: EvaluationInput<'_>) -> Evalu
     for ob in input.observations {
         let raw_norm = normalize_display_path(&ob.raw_path);
         if raw_norm.is_empty() {
+            continue;
+        }
+        // Before Git rollup: a nested scratch folder must not promote its enclosing repo.
+        if is_engine_scratch_path(&raw_norm) {
+            pre_skipped.push(DiscoverySkipItem {
+                path: raw_norm,
+                sources: vec![ob.source],
+                reason: "system_or_engine_dir".into(),
+            });
             continue;
         }
         let is_scan_root = ob.source == "scan_root";
@@ -1070,7 +1090,7 @@ pub fn list_unmanaged_session_dirs(db: &Database) -> Result<Vec<DiscoveryCandida
     let mut merged: HashMap<String, MergedCandidate> = HashMap::new();
     for ob in obs {
         let raw_norm = normalize_display_path(&ob.raw_path);
-        if raw_norm.is_empty() {
+        if raw_norm.is_empty() || is_engine_scratch_path(&raw_norm) {
             continue;
         }
         let p = Path::new(&raw_norm);
@@ -1436,6 +1456,8 @@ mod tests {
         archived_t3.is_t3_archived = true;
 
         let observations = vec![
+            mk_obs(r"E:\OneDrive\Documents\Codex\scratch", "scan_root", None),
+            mk_obs(r"D:\.orca\bots\helper", "codex", Some(recent)),
             // Scan root only -> Inbox
             mk_obs("E:\\code\\bare-repo", "scan_root", None),
             // Scan root + recent Codex session -> Active
@@ -1479,6 +1501,11 @@ mod tests {
             .iter()
             .map(|s| (s.path.as_str(), s.reason.as_str()))
             .collect();
+        assert_eq!(
+            skip_reason[r"E:\OneDrive\Documents\Codex\scratch"],
+            "system_or_engine_dir"
+        );
+        assert_eq!(skip_reason[r"D:\.orca\bots\helper"], "system_or_engine_dir");
         assert_eq!(skip_reason["D:\\old-experiment"], "stale_over_14d");
         assert_eq!(skip_reason["E:\\projects\\old-t3"], "t3_archived");
         assert_eq!(skip_reason["E:\\code\\ignored-one"], "ignored");

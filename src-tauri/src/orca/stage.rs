@@ -1,4 +1,4 @@
-use super::{current_backoff_status, sync_single_project_stage_to_orca};
+use super::{apply_stage_to_repos, current_backoff_status, fetch_orca_repos};
 use crate::{
     db::Database,
     models::{AppSettings, ProjectRecord},
@@ -40,7 +40,15 @@ pub fn flush_stage_changes(db: &Database, only: Option<&str>) -> bool {
     let Ok(_guard) = DRAIN.try_lock() else {
         return false;
     };
-    drain(db, only, sync_single_project_stage_to_orca).unwrap_or(false)
+    // Resolve one fresh repo list for the pending IDs, even after a long offline period.
+    let mut repos = None;
+    drain(db, only, |cli, project| {
+        let result =
+            repos.get_or_insert_with(|| fetch_orca_repos(cli, true).map_err(|e| e.to_string()));
+        let snapshot = result.as_ref().map_err(Clone::clone)?;
+        apply_stage_to_repos(cli, project, snapshot)
+    })
+    .unwrap_or(false)
 }
 
 fn drain(

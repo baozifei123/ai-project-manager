@@ -1,6 +1,6 @@
 use crate::models::{
-    normalize_display_path, path_key, AgyMcpSyncSelection, AgySyncableClaudeMcp,
-    AppSettings, CodexActivitySummary, SessionSummaryExtract, SkillItemInfo,
+    normalize_display_path, path_key, AgyMcpSyncSelection, AgySyncableClaudeMcp, AppSettings,
+    CodexActivitySummary, SessionSummaryExtract, SkillItemInfo,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags};
@@ -721,8 +721,10 @@ pub fn trust_codex_directories(paths: &[String]) -> Result<CodexTrustReport, Str
     trust_at(&codex_config_toml_path(), paths)
 }
 
-fn trust_at(path:&Path, paths: &[String]) -> Result<CodexTrustReport, String> {
-    let _guard = config_lock().lock().map_err(|_| "获取 Codex 配置锁失败".to_string())?;
+fn trust_at(path: &Path, paths: &[String]) -> Result<CodexTrustReport, String> {
+    let _guard = config_lock()
+        .lock()
+        .map_err(|_| "获取 Codex 配置锁失败".to_string())?;
     let cfg_path = path.to_path_buf();
     let mut doc = load_config_doc(&cfg_path)?;
 
@@ -798,7 +800,10 @@ fn trust_at(path:&Path, paths: &[String]) -> Result<CodexTrustReport, String> {
 }
 
 pub fn ensure_codex_directory_trusted_quietly(project_path: &str) {
-    if !codex_home_dir().is_dir() && !is_codex_available() {
+    if !Path::new(project_path).join(PROJECT_CONFIG).is_file()
+        && !codex_home_dir().is_dir()
+        && !is_codex_available()
+    {
         return;
     }
     let _ = trust_codex_directories(&[project_path.to_string()]);
@@ -977,14 +982,17 @@ fn scan_skills_in_dir(dir: &Path, scope_label: &str) -> Vec<SkillItemInfo> {
     out
 }
 
-fn codex_mcp_details(doc:&DocumentMut)->Vec<CodexMcpServerDetail>{
+fn codex_mcp_details(doc: &DocumentMut) -> Vec<CodexMcpServerDetail> {
     let mut mcp_servers: Vec<CodexMcpServerDetail> = Vec::new();
     if let Some(mcp_tbl) = doc.get("mcp_servers").and_then(|i| i.as_table_like()) {
         for (name, item) in mcp_tbl.iter() {
             let Some(t) = item.as_table_like() else {
                 continue;
             };
-            let command = t.get("command").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let command = t
+                .get("command")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
             let url = t.get("url").and_then(|v| v.as_str()).map(|s| s.to_string());
             let enabled = t.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
             let transport = if url.is_some() {
@@ -995,9 +1003,12 @@ fn codex_mcp_details(doc:&DocumentMut)->Vec<CodexMcpServerDetail>{
             let has_secrets = t.get("env").is_some()
                 || t.get("http_headers").is_some()
                 || t.get("bearer_token_env_var").is_some();
-            let url=url.map(|u|crate::antigravity::sanitize_url_for_edit(&u));
-            let target_summary=url.clone().or_else(||command.clone()).unwrap_or_else(||"继承全局".into());
-            let args=Vec::new();
+            let url = url.map(|u| crate::antigravity::sanitize_url_for_edit(&u));
+            let target_summary = url
+                .clone()
+                .or_else(|| command.clone())
+                .unwrap_or_else(|| "继承全局".into());
+            let args = Vec::new();
             mcp_servers.push(CodexMcpServerDetail {
                 name: name.to_string(),
                 transport,
@@ -1044,12 +1055,24 @@ pub fn get_project_codex_profile(project_path: &str) -> Result<ProjectCodexProfi
         .to_string();
     let (is_trusted_workspace, trusted_project_count) = is_path_trusted_in_doc(&doc, project_path);
 
-    let mcp_servers=codex_mcp_details(&doc);
-    let project_config=proj_dir.join(PROJECT_CONFIG);
-    let project_mcp_servers=codex_mcp_details(&load_config_doc(&project_config)?);
-    let existing_mcp_names:HashSet<_>=mcp_servers.iter().map(|m|m.name.to_lowercase()).collect();
-    let project_names:HashSet<_>=project_mcp_servers.iter().map(|m|m.name.to_lowercase()).collect();
-    let dormant_cc_switch_mcps=crate::claude_config::home_dir().map(|home|crate::antigravity::build_dormant_cc_switch_mcps_for_agy_at(&home,&project_names,&existing_mcp_names)).unwrap_or_default();
+    let mcp_servers = codex_mcp_details(&doc);
+    let project_config = proj_dir.join(PROJECT_CONFIG);
+    let project_mcp_servers = codex_mcp_details(&load_config_doc(&project_config)?);
+    let existing_mcp_names: HashSet<_> =
+        mcp_servers.iter().map(|m| m.name.to_lowercase()).collect();
+    let project_names: HashSet<_> = project_mcp_servers
+        .iter()
+        .map(|m| m.name.to_lowercase())
+        .collect();
+    let dormant_cc_switch_mcps = crate::claude_config::home_dir()
+        .map(|home| {
+            crate::antigravity::build_dormant_cc_switch_mcps_for_agy_at(
+                &home,
+                &project_names,
+                &existing_mcp_names,
+            )
+        })
+        .unwrap_or_default();
 
     let mut plugins: Vec<CodexPluginEntry> = Vec::new();
     if let Some(pl_tbl) = doc.get("plugins").and_then(|i| i.as_table_like()) {
@@ -1115,7 +1138,15 @@ pub fn get_project_codex_profile(project_path: &str) -> Result<ProjectCodexProfi
         if url.is_none() && cmd.is_none() {
             continue;
         }
-        let transport = if url.is_some() { "http" } else { "stdio" }.to_string();
+        let sse = is_sse(&cfg);
+        let transport = if sse {
+            "sse"
+        } else if url.is_some() {
+            "http"
+        } else {
+            "stdio"
+        }
+        .to_string();
         let summary = url
             .map(|s| s.to_string())
             .or_else(|| cmd.map(|s| s.to_string()))
@@ -1127,10 +1158,13 @@ pub fn get_project_codex_profile(project_path: &str) -> Result<ProjectCodexProfi
             name: name.to_string(),
             source_scope: scope.to_string(),
             transport,
-            target_summary: truncate_chars(&crate::antigravity::sanitize_url_for_edit(&summary), 80),
+            target_summary: truncate_chars(
+                &crate::antigravity::sanitize_url_for_edit(&summary),
+                80,
+            ),
             group: "claude".to_string(),
-            supported_by_agy: true,
-            unsupported_reason: None,
+            supported_by_agy: !sse,
+            unsupported_reason: sse.then(|| "Codex 不支持旧版 SSE 协议".into()),
             exists_in_agy_project: project_names.contains(&name.to_lowercase()),
             exists_in_agy_global: exists,
             has_secrets,

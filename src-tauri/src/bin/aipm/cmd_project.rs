@@ -234,8 +234,18 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
             let p = require_project(&projects, target)?;
 
             let stage = if sub == "set-stage" {
-                Some(parse_stage(args.get("stage").or_else(|| args.positionals.get(usize::from(!args.has("project"))).map(String::as_str)).ok_or("请指定阶段")?)?)
-            } else { args.get("stage").map(parse_stage).transpose()? };
+                Some(parse_stage(
+                    args.get("stage")
+                        .or_else(|| {
+                            args.positionals
+                                .get(usize::from(!args.has("project")))
+                                .map(String::as_str)
+                        })
+                        .ok_or("请指定阶段")?,
+                )?)
+            } else {
+                args.get("stage").map(parse_stage).transpose()?
+            };
             let priority = args.get("priority").map(parse_priority).transpose()?;
             let group_name = args.get("group").map(|s| s.to_string());
             let display_name = args.get("name").map(|s| s.to_string());

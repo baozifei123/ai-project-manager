@@ -575,19 +575,20 @@ export function BatchApplyPresetModal({
 
   const [previews, setPreviews] = useState<Record<string, PresetApplyPreview>>({});
   const [showDiffs, setShowDiffs] = useState(false);
+  const projectKey = JSON.stringify(projects.map(p => p.id));
   useEffect(() => {
     setPreviews({});
     if (!showDiffs || !open || !selectedId) return;
     let stopped = false;
     (async () => {
-      for (const p of projects) {
+      for (const id of JSON.parse(projectKey) as string[]) {
         if (stopped) return;
-        const preview = await api.previewApplyAiPreset(p.id, selectedId, writeScope, alignMode);
-        if (!stopped) setPreviews(prev => ({ ...prev, [p.id]: preview }));
+        const preview = await api.previewApplyAiPreset(id, selectedId, writeScope, alignMode);
+        if (!stopped) setPreviews(prev => ({ ...prev, [id]: preview }));
       }
     })().catch(e => { if (!stopped) onToast(String(e), "error"); });
     return () => { stopped = true; };
-  }, [open, showDiffs, selectedId, writeScope, alignMode, projects]);
+  }, [open, showDiffs, selectedId, writeScope, alignMode, projectKey]);
 
   if (!open) return null;
 
@@ -708,9 +709,10 @@ export function BatchApplyPresetModal({
               <div className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--surface-base)] p-0.5">
                 <button
                   type="button"
+                  disabled={selectedId === "builtin:reset-global"}
                   onClick={() => setAlignMode("merge")}
                   className={`rounded-md py-1 text-[11px] font-medium transition ${
-                    alignMode === "merge"
+                    alignMode === "merge" && selectedId !== "builtin:reset-global"
                       ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
                       : "text-[var(--text-muted)]"
                   }`}
@@ -721,7 +723,7 @@ export function BatchApplyPresetModal({
                   type="button"
                   onClick={() => setAlignMode("align")}
                   className={`rounded-md py-1 text-[11px] font-medium transition ${
-                    alignMode === "align"
+                    alignMode === "align" || selectedId === "builtin:reset-global"
                       ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
                       : "text-[var(--text-muted)]"
                   }`}

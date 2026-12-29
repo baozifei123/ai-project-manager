@@ -202,7 +202,12 @@ fn project_path_hygiene<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String>
 
 #[test]
 fn path_hygiene_reports_duplicates_and_scratch() {
-    let paths = [r"\\?\C:\Code", r"c:\code", r"D:\Documents\codex\a", r"E:\.orca\bots"];
+    let paths = [
+        r"\\?\C:\Code",
+        r"c:\code",
+        r"D:\Documents\codex\a",
+        r"E:\.orca\bots",
+    ];
     assert_eq!(project_path_hygiene(paths.into_iter()).len(), 4);
 }
 
@@ -396,7 +401,10 @@ pub fn handle_doctor(
     let mut warnings: Vec<String> = Vec::new();
     let hygiene = project_path_hygiene(projects.iter().map(|p| p.path.as_str()));
     if !hygiene.is_empty() {
-        warnings.push(format!("project_path_hygiene：{}。请备份后人工核对，重新定位或移除重复登记。", hygiene.join("、")));
+        warnings.push(format!(
+            "project_path_hygiene：{}。请备份后人工核对，重新定位或移除重复登记。",
+            hygiene.join("、")
+        ));
     }
     if missing_projects > 0 {
         warnings.push(format!("{missing_projects} 个已纳管项目本地目录缺失"));

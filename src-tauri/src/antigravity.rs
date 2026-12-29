@@ -1602,17 +1602,7 @@ fn parse_skills_manifest_recursive(
 }
 
 pub(crate) fn sanitize_url_for_edit(raw: &str) -> String {
-    if let Some((base, query)) = raw.split_once('?') {
-        let q_low = query.to_lowercase();
-        if q_low.contains("key=")
-            || q_low.contains("token=")
-            || q_low.contains("secret=")
-            || q_low.contains("auth=")
-            || q_low.contains("api_key=")
-        {
-            return base.to_string();
-        }
-    }
+    let raw = raw.split(['?', '#']).next().unwrap_or(raw);
     if let Some(at_idx) = raw.find('@') {
         if raw[..at_idx].contains("://") {
             return format!("https://***@{}", &raw[at_idx + 1..]);
@@ -1635,10 +1625,15 @@ fn read_mcp_details_from_file(
     let Some(obj) = root.get("mcpServers").and_then(Value::as_object) else {
         return Vec::new();
     };
-    mcp_details(obj,scope,plugin_name,false)
+    mcp_details(obj, scope, plugin_name, false)
 }
 
-fn mcp_details(obj:&Map<String, Value>,scope:&str,plugin_name:Option<&str>,snapshot:bool)->Vec<AgyMcpServerDetail>{
+fn mcp_details(
+    obj: &Map<String, Value>,
+    scope: &str,
+    plugin_name: Option<&str>,
+    snapshot: bool,
+) -> Vec<AgyMcpServerDetail> {
     let mut items = Vec::new();
     for (name, val) in obj {
         let disabled = val
@@ -1952,7 +1947,8 @@ fn collect_all_agy_plugins(
             let (version, description, default_en, has_mcp, skills_count, has_hooks, has_rules) =
                 inspect_plugin_dir_capabilities(&dir);
             let enabled = plugin_overrides.get(&name).copied().unwrap_or(default_en);
-            let is_managed = name == "project-mcps" || name == agy_project_mcp_plugin_name(&proj_dir.to_string_lossy());
+            let is_managed = name == "project-mcps"
+                || name == agy_project_mcp_plugin_name(&proj_dir.to_string_lossy());
             if has_mcp && !is_managed {
                 let mut mcps =
                     read_mcp_details_from_file(&dir.join("mcp_config.json"), "plugin", Some(&name));
@@ -2304,20 +2300,47 @@ pub fn inspect_project_agy_profile_with_settings_at(
     let plugin_overrides = read_config_json_plugin_overrides(home);
     let needs_plugin_migration = mcp::old_dir(project_path).is_dir();
     let mut plugin_dir = agy_project_mcp_plugin_dir(project_path);
-    if !plugin_dir.is_dir() && needs_plugin_migration { plugin_dir = mcp::old_dir(project_path); }
-    let plugin_name = plugin_dir.file_name().unwrap().to_string_lossy().into_owned();
+    if !plugin_dir.is_dir() && needs_plugin_migration {
+        plugin_dir = mcp::old_dir(project_path);
+    }
+    let plugin_name = plugin_dir
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     let project_mcp_plugin_enabled = plugin_overrides.get(&plugin_name).copied().unwrap_or(true);
     let legacy_project_mcp_path = agy_legacy_project_mcp_config_path(project_path);
     let global_mcp_path = agy_global_mcp_config_path_at(home);
-    let mut project_mcp_details = mcp_details(&project_entries(project_path).unwrap_or_default(), "project", Some(&plugin_name),false);
+    let mut project_mcp_details = mcp_details(
+        &project_entries(project_path).unwrap_or_default(),
+        "project",
+        Some(&plugin_name),
+        false,
+    );
     let mut global_mcp_details = read_mcp_details_from_file(&global_mcp_path, "global", None);
-    let legacy_disabled_count = project_mcp_details.iter().chain(&global_mcp_details).filter(|m| !m.enabled).count();
+    let legacy_disabled_count = project_mcp_details
+        .iter()
+        .chain(&global_mcp_details)
+        .filter(|m| !m.enabled)
+        .count();
     for (list, key, scope, plugin) in [
-        (&mut project_mcp_details, path_key(project_path), "project", Some(plugin_name.as_str())),
-        (&mut global_mcp_details, "global".into(), "global", None)
+        (
+            &mut project_mcp_details,
+            path_key(project_path),
+            "project",
+            Some(plugin_name.as_str()),
+        ),
+        (&mut global_mcp_details, "global".into(), "global", None),
     ] {
-        for item in mcp_details(&disabled_entries(home,&key).unwrap_or_default(),scope,plugin,true) {
-            if !list.iter().any(|m|m.name==item.name){ list.push(item); }
+        for item in mcp_details(
+            &disabled_entries(home, &key).unwrap_or_default(),
+            scope,
+            plugin,
+            true,
+        ) {
+            if !list.iter().any(|m| m.name == item.name) {
+                list.push(item);
+            }
         }
     }
     let legacy_project_mcps = read_mcp_details_from_file(&legacy_project_mcp_path, "legacy", None);
@@ -2447,10 +2470,8 @@ pub fn inspect_project_agy_profile_with_settings_at(
     // --- Dormant cc-switch.db MCP Pool (31+ local MCPs not yet configured in AGY) ---
     let dormant_cc_switch_mcps =
         build_dormant_cc_switch_mcps_for_agy_at(home, &agy_proj_names, &agy_global_names);
-    let project_mcp_git_excluded = is_agy_git_excluded(
-        proj_dir,
-        &format!(".agents/plugins/{plugin_name}/"),
-    );
+    let project_mcp_git_excluded =
+        is_agy_git_excluded(proj_dir, &format!(".agents/plugins/{plugin_name}/"));
 
     ProjectAgyProfile {
         project_path: project_path.to_string(),
@@ -2807,51 +2828,73 @@ pub fn upsert_agy_mcp_server_at(
     if clean_name.is_empty() {
         return Err("MCP 名称不能为空".to_string());
     }
-    edit_mcps(home,project_path,scope,|servers_obj,disabled|{
-    if !config_json.is_object(){return Err("MCP 必须是 JSON 对象".into());}
-    // Preserve existing env / headers / disabled flags when updating an existing entry
-    // unless explicitly provided in config_json.
-    let mut next_val = config_json.clone();
-    if let (Some(old_obj), Some(new_obj)) = (
-        servers_obj.get(clean_name).or_else(|| disabled.get(clean_name)).and_then(Value::as_object),
-        next_val.as_object_mut(),
-    ) {
-        if !new_obj.contains_key("disabled") {
-            if let Some(d) = old_obj.get("disabled") {
-                new_obj.insert("disabled".to_string(), d.clone());
-            }
+    edit_mcps(home, project_path, scope, |servers_obj, disabled| {
+        if !config_json.is_object() {
+            return Err("MCP 必须是 JSON 对象".into());
         }
-        for secret_key in ["env", "headers"] {
-            match (
-                old_obj.get(secret_key).and_then(Value::as_object),
-                new_obj.get_mut(secret_key).and_then(Value::as_object_mut),
-            ) {
-                (Some(old_map), None) => {
-                    new_obj.insert(secret_key.to_string(), Value::Object(old_map.clone()));
+        // Preserve existing env / headers / disabled flags when updating an existing entry
+        // unless explicitly provided in config_json.
+        let mut next_val = config_json.clone();
+        if let (Some(old_obj), Some(new_obj)) = (
+            servers_obj
+                .get(clean_name)
+                .or_else(|| disabled.get(clean_name))
+                .and_then(Value::as_object),
+            next_val.as_object_mut(),
+        ) {
+            // An unchanged redacted URL from the editor must not erase private query parameters.
+            if let Some(original) = old_obj
+                .get("url")
+                .or_else(|| old_obj.get("serverUrl"))
+                .and_then(Value::as_str)
+            {
+                if new_obj.get("url").and_then(Value::as_str)
+                    == Some(sanitize_url_for_edit(original).as_str())
+                {
+                    new_obj.insert("url".into(), Value::String(original.into()));
                 }
-                (Some(old_map), Some(new_map)) => {
-                    for (k, v) in old_map {
-                        new_map.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            if !new_obj.contains_key("disabled") {
+                if let Some(d) = old_obj.get("disabled") {
+                    new_obj.insert("disabled".to_string(), d.clone());
+                }
+            }
+            for secret_key in ["env", "headers"] {
+                match (
+                    old_obj.get(secret_key).and_then(Value::as_object),
+                    new_obj.get_mut(secret_key).and_then(Value::as_object_mut),
+                ) {
+                    (Some(old_map), None) => {
+                        new_obj.insert(secret_key.to_string(), Value::Object(old_map.clone()));
                     }
+                    (Some(old_map), Some(new_map)) => {
+                        for (k, v) in old_map {
+                            new_map.entry(k.clone()).or_insert_with(|| v.clone());
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
-    }
 
-    if next_val.as_object_mut().unwrap().remove("disabled")==Some(Value::Bool(true)) || disabled.contains_key(clean_name) {
-        servers_obj.remove(clean_name);
-        disabled.insert(clean_name.to_string(),next_val);
-    } else {
-        servers_obj.insert(clean_name.to_string(), next_val);
-    }
-    Ok(())
+        if next_val.as_object_mut().unwrap().remove("disabled") == Some(Value::Bool(true))
+            || disabled.contains_key(clean_name)
+        {
+            servers_obj.remove(clean_name);
+            disabled.insert(clean_name.to_string(), next_val);
+        } else {
+            servers_obj.insert(clean_name.to_string(), next_val);
+        }
+        Ok(())
     })
 }
 
-pub fn migrate_legacy_agy_project_mcps_at(home:&Path,project_path: &str) -> Result<AgySyncReport, String> {
-    if mcp::old_dir(project_path).is_dir(){
-        edit_mcps(home,project_path,"project",|_,_|Ok(()))?;
+pub fn migrate_legacy_agy_project_mcps_at(
+    home: &Path,
+    project_path: &str,
+) -> Result<AgySyncReport, String> {
+    if mcp::old_dir(project_path).is_dir() {
+        edit_mcps(home, project_path, "project", |_, _| Ok(()))?;
     }
     let legacy_path = agy_legacy_project_mcp_config_path(project_path);
     if !legacy_path.is_file() {
@@ -2875,30 +2918,40 @@ pub fn migrate_legacy_agy_project_mcps_at(home:&Path,project_path: &str) -> Resu
         });
     };
 
-    let (synced,skipped,names)=edit_mcps(home,project_path,"project",|dst_servers,disabled|{
-    let mut synced = 0usize;
-    let mut skipped = 0usize;
-    let mut names = Vec::new();
-    for (name, val) in legacy_servers {
-        if dst_servers.contains_key(name) {
-            skipped += 1;
-            continue;
-        }
-        if val["disabled"]==true {
-            let mut cfg=val.clone();
-            cfg.as_object_mut().unwrap().remove("disabled");
-            disabled.insert(name.clone(),cfg);
-        }else{dst_servers.insert(name.clone(),val.clone());}
-        synced += 1;
-        names.push(name.clone());
-    }
-    Ok((synced,skipped,names))
-    })?;
-    let plugin_name=agy_project_mcp_plugin_name(project_path);
+    let (synced, skipped, names) =
+        edit_mcps(home, project_path, "project", |dst_servers, disabled| {
+            let mut synced = 0usize;
+            let mut skipped = 0usize;
+            let mut names = Vec::new();
+            for (name, val) in legacy_servers {
+                if dst_servers.contains_key(name) {
+                    skipped += 1;
+                    continue;
+                }
+                if val["disabled"] == true {
+                    let mut cfg = val.clone();
+                    cfg.as_object_mut().unwrap().remove("disabled");
+                    disabled.insert(name.clone(), cfg);
+                } else {
+                    dst_servers.insert(name.clone(), val.clone());
+                }
+                synced += 1;
+                names.push(name.clone());
+            }
+            Ok((synced, skipped, names))
+        })?;
+    let plugin_name = agy_project_mcp_plugin_name(project_path);
     let backup_path = Path::new(project_path)
         .join(".agents")
         .join("mcp_config.json.migrated.bak");
-    let _ = fs::remove_file(&backup_path);
+    let backup_path = if backup_path.exists() {
+        backup_path.with_file_name(format!(
+            "mcp_config.json.{}.migrated.bak",
+            uuid::Uuid::new_v4()
+        ))
+    } else {
+        backup_path
+    };
     fs::rename(&legacy_path, &backup_path)
         .map_err(|e| format!("归档旧版 .agents/mcp_config.json 失败: {e}"))?;
 
@@ -3005,11 +3058,12 @@ pub fn sync_selected_claude_mcps_to_agy_at(
     }
 
     // Load Claude source maps lazily
-    let proj_mcp_json: Map<String, Value> = fs::read_to_string(Path::new(project_path).join(".mcp.json"))
-        .ok()
-        .and_then(|r| serde_json::from_str::<Value>(&r).ok())
-        .and_then(|v| v.get("mcpServers").and_then(Value::as_object).cloned())
-        .unwrap_or_default();
+    let proj_mcp_json: Map<String, Value> =
+        fs::read_to_string(Path::new(project_path).join(".mcp.json"))
+            .ok()
+            .and_then(|r| serde_json::from_str::<Value>(&r).ok())
+            .and_then(|v| v.get("mcpServers").and_then(Value::as_object).cloned())
+            .unwrap_or_default();
     let claude_root_val: Value = fs::read_to_string(home.join(".claude.json"))
         .ok()
         .and_then(|r| serde_json::from_str::<Value>(&r).ok())
@@ -3022,67 +3076,71 @@ pub fn sync_selected_claude_mcps_to_agy_at(
         .cloned()
         .unwrap_or_default();
 
-    let cc_map = if selections.iter().any(|s|s.source_scope=="cc_switch"){Some(crate::ai_registry::get_cc_switch_mcps_cached(home))}else{None};
-    let plugin_name=agy_project_mcp_plugin_name(project_path);
-    edit_mcps(home,project_path,target_scope,|dst_servers,_|{
-    let mut synced = 0usize;
-    let mut skipped = 0usize;
-    let mut sse_skipped = 0usize;
-    let mut names = Vec::new();
+    let cc_map = if selections.iter().any(|s| s.source_scope == "cc_switch") {
+        Some(crate::ai_registry::get_cc_switch_mcps_cached(home))
+    } else {
+        None
+    };
+    let plugin_name = agy_project_mcp_plugin_name(project_path);
+    edit_mcps(home, project_path, target_scope, |dst_servers, _| {
+        let mut synced = 0usize;
+        let mut skipped = 0usize;
+        let mut sse_skipped = 0usize;
+        let mut names = Vec::new();
 
-    for sel in selections {
-        let raw_entry = match sel.source_scope.as_str() {
-            "project_mcp_json" => proj_mcp_json.get(&sel.name),
-            "project_local" => proj_local_mcps.get(&sel.name),
-            "global" => global_mcps.get(&sel.name),
-            "cc_switch" => cc_map.as_ref().and_then(|m|m.get(&sel.name)),
-            _ => {
+        for sel in selections {
+            let raw_entry = match sel.source_scope.as_str() {
+                "project_mcp_json" => proj_mcp_json.get(&sel.name),
+                "project_local" => proj_local_mcps.get(&sel.name),
+                "global" => global_mcps.get(&sel.name),
+                "cc_switch" => cc_map.as_ref().and_then(|m| m.get(&sel.name)),
+                _ => {
+                    skipped += 1;
+                    continue;
+                }
+            };
+            let Some(raw_entry) = raw_entry else {
+                skipped += 1;
+                continue;
+            };
+            if !overwrite_existing && dst_servers.contains_key(&sel.name) {
                 skipped += 1;
                 continue;
             }
-        };
-        let Some(raw_entry) = raw_entry else {
-            skipped += 1;
-            continue;
-        };
-        if !overwrite_existing && dst_servers.contains_key(&sel.name) {
-            skipped += 1;
-            continue;
-        }
-        match sanitize_claude_mcp_to_agy_entry(raw_entry) {
-            Ok(clean) => {
-                dst_servers.insert(sel.name.clone(), clean);
-                synced += 1;
-                names.push(sel.name.clone());
-            }
-            Err(reason) => {
-                if reason.contains("SSE") {
-                    sse_skipped += 1;
+            match sanitize_claude_mcp_to_agy_entry(raw_entry) {
+                Ok(clean) => {
+                    dst_servers.insert(sel.name.clone(), clean);
+                    synced += 1;
+                    names.push(sel.name.clone());
                 }
-                skipped += 1;
+                Err(reason) => {
+                    if reason.contains("SSE") {
+                        sse_skipped += 1;
+                    }
+                    skipped += 1;
+                }
             }
         }
-    }
 
-    let target_label = if target_scope == "project" {
-        format!("项目插件包 (.agents/plugins/{plugin_name})")
-    } else {
-        "全局 (~/.gemini/config/mcp_config.json)".to_string()
-    };
-    let sse_note = if sse_skipped > 0 {
-        format!("，其中 {sse_skipped} 个旧版 SSE 服务不兼容已跳过")
-    } else {
-        String::new()
-    };
+        let target_label = if target_scope == "project" {
+            format!("项目插件包 (.agents/plugins/{plugin_name})")
+        } else {
+            "全局 (~/.gemini/config/mcp_config.json)".to_string()
+        };
+        let sse_note = if sse_skipped > 0 {
+            format!("，其中 {sse_skipped} 个旧版 SSE 服务不兼容已跳过")
+        } else {
+            String::new()
+        };
 
-    Ok(AgySyncReport {
-        synced_count: synced,
-        skipped_count: skipped,
-        names,
-        message: format!(
-            "已同步 {synced} 个 MCP 到{target_label}（跳过 {skipped} 个{sse_note}）"
-        ),
-    })
+        Ok(AgySyncReport {
+            synced_count: synced,
+            skipped_count: skipped,
+            names,
+            message: format!(
+                "已同步 {synced} 个 MCP 到{target_label}（跳过 {skipped} 个{sse_note}）"
+            ),
+        })
     })
 }
 
@@ -3361,23 +3419,38 @@ pub fn is_agy_git_excluded(project_dir: &Path, rule: &str) -> bool {
 }
 
 pub fn add_agy_git_exclude_rule(project_dir: &Path, rule: &str) -> Result<bool, String> {
-    set_git_exclude_rule(project_dir,rule,true)
+    set_git_exclude_rule(project_dir, rule, true)
 }
 
-pub fn set_git_exclude_rule(project_dir:&Path,rule:&str,enabled:bool)->Result<bool,String>{
-    static LOCK:Mutex<()> = Mutex::new(());
-    let _guard=LOCK.lock().map_err(|e|e.to_string())?;
+pub fn set_git_exclude_rule(project_dir: &Path, rule: &str, enabled: bool) -> Result<bool, String> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().map_err(|e| e.to_string())?;
     let Some(exclude_path) = crate::ai_discovery::resolve_git_info_exclude_path(project_dir) else {
         return Ok(false);
     };
     if let Some(parent) = exclude_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建 .git/info 目录失败: {e}"))?;
     }
-    let raw = if exclude_path.exists(){fs::read_to_string(&exclude_path).map_err(|e|e.to_string())?}else{String::new()};
-    let (before, mut managed, after) = parse_agy_git_exclude(&raw);
+    let raw = if exclude_path.exists() {
+        fs::read_to_string(&exclude_path).map_err(|e| e.to_string())?
+    } else {
+        String::new()
+    };
+    let (mut before, mut managed, mut after) = parse_agy_git_exclude(&raw);
+    let migrated = !enabled
+        && rule == ".agents/plugins/project-mcps/"
+        && before.iter().chain(&after).any(|line| line.trim() == rule);
+    if migrated {
+        before.retain(|line| line.trim() != rule);
+        after.retain(|line| line.trim() != rule);
+    }
     let clean_rule = rule.trim().to_string();
-    if managed.iter().any(|l| l == &clean_rule) != enabled {
-        if enabled { managed.push(clean_rule); } else { managed.retain(|l| l!=&clean_rule); }
+    if migrated || managed.iter().any(|l| l == &clean_rule) != enabled {
+        if enabled {
+            managed.push(clean_rule);
+        } else {
+            managed.retain(|l| l != &clean_rule);
+        }
         managed.sort();
         managed.dedup();
         let mut lines = before;
@@ -3458,8 +3531,14 @@ pub fn enable_cc_switch_mcps_for_agy_at(
     target_scope: &str,
     names: &[String],
 ) -> Result<AgySyncReport, String> {
-    let selections=names.iter().map(|name|AgyMcpSyncSelection{name:name.clone(),source_scope:"cc_switch".into()}).collect::<Vec<_>>();
-    sync_selected_claude_mcps_to_agy_at(home,project_path,target_scope,&selections,false)
+    let selections = names
+        .iter()
+        .map(|name| AgyMcpSyncSelection {
+            name: name.clone(),
+            source_scope: "cc_switch".into(),
+        })
+        .collect::<Vec<_>>();
+    sync_selected_claude_mcps_to_agy_at(home, project_path, target_scope, &selections, false)
 }
 
 pub fn list_agy_external_local_skills_at(
@@ -4221,7 +4300,10 @@ mod tests {
         let rep_m =
             sync_claude_mcps_to_agy_at(&home, &proj.to_string_lossy(), "project").unwrap();
         assert_eq!(rep_m.synced_count, 1);
-        assert!(is_agy_git_excluded(&proj,&plugin_rule(&proj.to_string_lossy())));
+        assert!(is_agy_git_excluded(
+            &proj,
+            &plugin_rule(&proj.to_string_lossy())
+        ));
         assert!(proj
             .join(".agents")
             .join("plugins")
@@ -4298,7 +4380,7 @@ mod tests {
         assert_eq!(good2.effective_mode, "off");
 
         // Migrate legacy project MCP
-        let mig = migrate_legacy_agy_project_mcps_at(&home,&proj.to_string_lossy()).unwrap();
+        let mig = migrate_legacy_agy_project_mcps_at(&home, &proj.to_string_lossy()).unwrap();
         assert_eq!(mig.synced_count, 1);
         let prof3 = inspect_project_agy_profile_at(&home, &proj.to_string_lossy());
         assert_eq!(prof3.legacy_project_mcp_count, 0);

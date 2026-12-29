@@ -15,7 +15,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 pub(crate) fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("AI_PM_CONFIG_HOME").filter(|v|!v.is_empty()).map(PathBuf::from).or_else(dirs::home_dir)
+    std::env::var_os("AI_PM_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
 }
 
 pub fn claude_json_path() -> Option<PathBuf> {

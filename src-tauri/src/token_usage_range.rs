@@ -836,8 +836,15 @@ pub fn get_token_usage_range_at(
     })
 }
 
-pub fn get_token_usage_range(db: &Database, start_date: &str, end_date: &str) -> Result<TokenRangeOverview, String> {
-    let directory = crate::claude_config::home_dir().ok_or("无法定位用户主目录")?.join(".claude").join("projects");
+pub fn get_token_usage_range(
+    db: &Database,
+    start_date: &str,
+    end_date: &str,
+) -> Result<TokenRangeOverview, String> {
+    let directory = crate::claude_config::home_dir()
+        .ok_or("无法定位用户主目录")?
+        .join(".claude")
+        .join("projects");
     get_token_usage_range_at(db, &directory, start_date, end_date)
 }
 

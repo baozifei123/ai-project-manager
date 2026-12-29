@@ -1440,36 +1440,37 @@ pub fn sync_single_project_stage_to_orca(
         return Ok(false);
     }
     let repos = fetch_orca_repos(cli_path_override, true).map_err(|e| e.to_string())?;
+    apply_stage_to_repos(cli_path_override, project, &repos)
+}
+
+pub(super) fn stage_command(
+    project: &ProjectRecord,
+    repos: &[super::OrcaRepoEntry],
+) -> Result<Option<Vec<String>>, String> {
     let pk = path_key(&project.path);
-    let existing = repos.iter().find(|r| path_key(&r.path) == pk);
     let want_hide = should_hide_in_orca(project);
-
-    let mutated = match existing {
-        Some(repo) => {
-            if repo.is_hidden == want_hide {
-                false
-            } else {
-                let sel = format!("id:{}", repo.id);
-                let args = build_repo_visibility_args(&sel, want_hide)?;
-                run_orca_action_json(cli_path_override, &args).map_err(|e| e.to_string())?;
-                true
-            }
+    match repos.iter().find(|r| path_key(&r.path) == pk) {
+        Some(repo) if repo.is_hidden != want_hide => {
+            build_repo_visibility_args(&format!("id:{}", repo.id), want_hide).map(Some)
         }
-        None => {
-            if !want_hide && std::path::Path::new(&project.path).is_dir() {
-                let add_args = build_repo_add_args(&project.path);
-                run_orca_action_json(cli_path_override, &add_args).map_err(|e| e.to_string())?;
-                true
-            } else {
-                false
-            }
+        None if !want_hide && std::path::Path::new(&project.path).is_dir() => {
+            Ok(Some(build_repo_add_args(&project.path)))
         }
-    };
-
-    if mutated {
-        invalidate_orca_caches();
+        _ => Ok(None),
     }
-    Ok(mutated)
+}
+
+pub(super) fn apply_stage_to_repos(
+    cli: Option<&str>,
+    project: &ProjectRecord,
+    repos: &[super::OrcaRepoEntry],
+) -> Result<bool, String> {
+    let Some(args) = stage_command(project, repos)? else {
+        return Ok(false);
+    };
+    run_orca_action_json(cli, &args).map_err(|e| e.to_string())?;
+    invalidate_orca_caches();
+    Ok(true)
 }
 
 // ---------------------------------------------------------------------------

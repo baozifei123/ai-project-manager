@@ -2982,7 +2982,10 @@ pub async fn upsert_agy_mcp_server(
     config_json: serde_json::Value,
 ) -> Result<(), String> {
     let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
-    run_blocking(move || antigravity::upsert_agy_mcp_server_at(&home, &project_path, &scope, &name, &config_json)).await
+    run_blocking(move || {
+        antigravity::upsert_agy_mcp_server_at(&home, &project_path, &scope, &name, &config_json)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2992,7 +2995,8 @@ pub async fn remove_agy_mcp_server(
     name: String,
 ) -> Result<(), String> {
     let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
-    run_blocking(move || antigravity::remove_agy_mcp_server_at(&home, &project_path, &scope, &name)).await
+    run_blocking(move || antigravity::remove_agy_mcp_server_at(&home, &project_path, &scope, &name))
+        .await
 }
 
 #[tauri::command]
@@ -3003,7 +3007,10 @@ pub async fn toggle_agy_mcp_server(
     enabled: bool,
 ) -> Result<(), String> {
     let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
-    run_blocking(move || antigravity::toggle_agy_mcp_server_at(&home, &project_path, &scope, &name, enabled)).await
+    run_blocking(move || {
+        antigravity::toggle_agy_mcp_server_at(&home, &project_path, &scope, &name, enabled)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3023,29 +3030,39 @@ pub async fn run_agy_plugin_action(
 pub async fn migrate_legacy_agy_project_mcps(
     project_path: String,
 ) -> Result<AgySyncReport, String> {
-    let home=antigravity::home_dir().ok_or("无法定位用户主目录")?;
-    run_blocking(move || antigravity::migrate_legacy_agy_project_mcps_at(&home,&project_path)).await
+    let home = antigravity::home_dir().ok_or("无法定位用户主目录")?;
+    run_blocking(move || antigravity::migrate_legacy_agy_project_mcps_at(&home, &project_path))
+        .await
 }
 
 #[tauri::command]
-pub async fn clean_agy_disabled(project_path:String)->Result<(),String>{
-    let home=antigravity::home_dir().ok_or("无法定位用户主目录")?;
-    run_blocking(move || antigravity::clean_legacy_disabled_at(&home,&project_path)).await
+pub async fn clean_agy_disabled(project_path: String) -> Result<(), String> {
+    let home = antigravity::home_dir().ok_or("无法定位用户主目录")?;
+    run_blocking(move || antigravity::clean_legacy_disabled_at(&home, &project_path)).await
 }
 
 #[tauri::command]
-pub async fn set_mcp_git_excluded(project_path:String,engine:String,excluded:bool)->Result<(),String>{
+pub async fn set_mcp_git_excluded(
+    project_path: String,
+    engine: String,
+    excluded: bool,
+) -> Result<(), String> {
     run_blocking(move || {
-        let rule=match engine.as_str(){
-            "agy"=>antigravity::plugin_rule(&project_path),
-            "codex"=>".codex/config.toml".into(),
-            _=>return Err("不支持的引擎".into())
+        let rule = match engine.as_str() {
+            "agy" => antigravity::plugin_rule(&project_path),
+            "codex" => ".codex/config.toml".into(),
+            _ => return Err("不支持的引擎".into()),
         };
-        let dir=std::path::Path::new(&project_path);
-        if !antigravity::set_git_exclude_rule(dir,&rule,excluded)?{return Err("未找到 Git 仓库".into())}
-        if antigravity::is_agy_git_excluded(dir,&rule)!=excluded{return Err("请检查手动添加的 Git 排除规则".into())}
+        let dir = std::path::Path::new(&project_path);
+        if !antigravity::set_git_exclude_rule(dir, &rule, excluded)? {
+            return Err("未找到 Git 仓库".into());
+        }
+        if antigravity::is_agy_git_excluded(dir, &rule) != excluded {
+            return Err("请检查手动添加的 Git 排除规则".into());
+        }
         Ok(())
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4129,13 +4146,23 @@ pub async fn codex_mcp_health(
 }
 
 #[tauri::command]
-pub async fn toggle_codex_mcp_server(name: String, enabled: bool, project_path:Option<String>) -> Result<String, String> {
-    run_blocking(move || crate::codex::change_codex_mcp(project_path.as_deref(),&name, Some(enabled))).await
+pub async fn toggle_codex_mcp_server(
+    name: String,
+    enabled: bool,
+    project_path: Option<String>,
+) -> Result<String, String> {
+    run_blocking(move || {
+        crate::codex::change_codex_mcp(project_path.as_deref(), &name, Some(enabled))
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn remove_codex_mcp_server(name: String, project_path:Option<String>) -> Result<String, String> {
-    run_blocking(move || crate::codex::change_codex_mcp(project_path.as_deref(),&name,None)).await
+pub async fn remove_codex_mcp_server(
+    name: String,
+    project_path: Option<String>,
+) -> Result<String, String> {
+    run_blocking(move || crate::codex::change_codex_mcp(project_path.as_deref(), &name, None)).await
 }
 
 #[tauri::command]
@@ -4146,8 +4173,14 @@ pub async fn sync_selected_claude_mcps_to_codex(
     overwrite_existing: Option<bool>,
 ) -> Result<crate::codex::CodexSyncReport, String> {
     run_blocking(move || {
-        crate::codex::sync_selected_claude_mcps_to_codex(&project_path, &selections,target_scope.as_deref().unwrap_or("project"),overwrite_existing.unwrap_or(false))
-    }).await
+        crate::codex::sync_selected_claude_mcps_to_codex(
+            &project_path,
+            &selections,
+            target_scope.as_deref().unwrap_or("project"),
+            overwrite_existing.unwrap_or(false),
+        )
+    })
+    .await
 }
 
 // ============================================================================
@@ -4608,7 +4641,9 @@ pub async fn get_orca_status(
     run_blocking(move || {
         let override_path = resolve_effective_orca_cli_path(&db, cli_path_override.as_deref());
         let status = crate::orca::get_orca_status(override_path.as_deref());
-        if status.online { crate::orca::flush_stage_changes(&db, None); }
+        if status.online {
+            crate::orca::flush_stage_changes(&db, None);
+        }
         Ok(status)
     })
     .await

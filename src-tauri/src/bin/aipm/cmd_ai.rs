@@ -12,11 +12,11 @@ pub fn handle_ai(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
     match sub {
         "presets" | "apply-preset" => presets::handle(db, sub, args, as_json),
         "clean-agy-disabled" => {
-            let projects=db.list_projects()?;
-            let proj=require_project(&projects,args.positionals.first().map(String::as_str))?;
-            let home=antigravity::home_dir().ok_or("无法定位用户主目录")?;
-            antigravity::clean_legacy_disabled_at(&home,&proj.path)?;
-            print_output(as_json,&json!({"ok":true}),"已迁移项目及全局 AGY 停用项");
+            let projects = db.list_projects()?;
+            let proj = require_project(&projects, args.positionals.first().map(String::as_str))?;
+            let home = antigravity::home_dir().ok_or("无法定位用户主目录")?;
+            antigravity::clean_legacy_disabled_at(&home, &proj.path)?;
+            print_output(as_json, &json!({"ok":true}), "已迁移项目及全局 AGY 停用项");
             Ok(())
         }
         "profile" | "show" | "status" => {
@@ -86,7 +86,7 @@ pub fn handle_ai(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
                         p.hooks.len(),
                         p.plugins.len()
                     );
-                    if p.legacy_disabled_count>0 {
+                    if p.legacy_disabled_count > 0 {
                         agy_summary.push_str(&format!(" 警告：AGY 不识别 disabled: true，{} 项实际仍在生效，请运行 ai clean-agy-disabled <project>",p.legacy_disabled_count));
                     }
                     agy_val = serde_json::to_value(&p).unwrap_or(Value::Null);
@@ -106,7 +106,7 @@ pub fn handle_ai(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
                             p.has_agents_md,
                             p.project_skills.len() + p.global_skills.len(),
                             p.project_skills.len(),
-                            p.mcp_servers.len(),
+                            p.mcp_servers.len() + p.project_mcp_servers.len(),
                             p.hooks_count
                         );
                         codex_val = serde_json::to_value(&p).unwrap_or(Value::Null);

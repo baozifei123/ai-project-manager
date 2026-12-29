@@ -121,7 +121,7 @@ approved = true
 [plugins."plan@openai-bundled"]
 enabled = true
 "#
-            .to_string();
+        .to_string();
 
         let cfg_path = sb.dir.join("config.toml");
         fs::write(&cfg_path, &initial).unwrap();
@@ -169,29 +169,50 @@ enabled = true
     fn project_mcp_merges_without_sse_and_restores_global_inheritance() {
         let _lock = ENV_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
         let sb = Sandbox::new("project-mcp");
-        let proj=sb.dir.join("repo");
-        let path=proj.to_str().unwrap();
+        let proj = sb.dir.join("repo");
+        let path = proj.to_str().unwrap();
         fs::create_dir_all(proj.join(".git")).unwrap();
         fs::create_dir_all(proj.join(".codex")).unwrap();
-        let config=proj.join(".codex/config.toml");
-        let global=sb.dir.join("config.toml");
-        fs::write(&global,"# global\n[mcp_servers.shared]\ncommand='shared'\n").unwrap();
-        fs::write(&config,"# keep\n[mcp_servers.local]\ncommand='original'\n").unwrap();
+        let config = proj.join(".codex/config.toml");
+        let global = sb.dir.join("config.toml");
+        fs::write(
+            &global,
+            "# global\n[mcp_servers.shared]\ncommand='shared'\n",
+        )
+        .unwrap();
+        fs::write(&config, "# keep\n[mcp_servers.local]\ncommand='original'\n").unwrap();
         fs::write(proj.join(".mcp.json"),r#"{"mcpServers":{"local":{"command":"new"},"legacy":{"type":"SsE","url":"https://example.org"},"extra":{"command":"node"}}}"#).unwrap();
-        let selections=["local","legacy","extra"].map(|n|ai_project_manager_lib::models::AgyMcpSyncSelection{name:n.into(),source_scope:"project_mcp_json".into()});
-        let report=codex::sync_selected_claude_mcps_to_codex(path,&selections,"project",false).unwrap();
-        assert_eq!((report.synced_count,report.skipped_count,report.sse_skipped),(1,2,1));
-        let text=fs::read_to_string(&config).unwrap();
+        let selections = ["local", "legacy", "extra"].map(|n| {
+            ai_project_manager_lib::models::AgyMcpSyncSelection {
+                name: n.into(),
+                source_scope: "project_mcp_json".into(),
+            }
+        });
+        let report =
+            codex::sync_selected_claude_mcps_to_codex(path, &selections, "project", false).unwrap();
+        assert_eq!(
+            (
+                report.synced_count,
+                report.skipped_count,
+                report.sse_skipped
+            ),
+            (1, 2, 1)
+        );
+        let text = fs::read_to_string(&config).unwrap();
         assert!(text.contains("# keep") && text.contains("original") && !text.contains("legacy"));
         assert!(config.with_file_name("config.toml.ai-pm.bak").is_file());
-        let trusted=fs::read_to_string(&global).unwrap();
+        let trusted = fs::read_to_string(&global).unwrap();
         assert!(trusted.contains("trusted") && trusted.contains("# global"));
-        assert!(fs::read_to_string(proj.join(".git/info/exclude")).unwrap().contains(".codex/config.toml"));
-        codex::change_codex_mcp(Some(path),"shared",Some(false)).unwrap();
-        assert!(fs::read_to_string(&config).unwrap().contains("enabled = false"));
-        codex::change_codex_mcp(Some(path),"shared",Some(true)).unwrap();
+        assert!(fs::read_to_string(proj.join(".git/info/exclude"))
+            .unwrap()
+            .contains(".codex/config.toml"));
+        codex::change_codex_mcp(Some(path), "shared", Some(false)).unwrap();
+        assert!(fs::read_to_string(&config)
+            .unwrap()
+            .contains("enabled = false"));
+        codex::change_codex_mcp(Some(path), "shared", Some(true)).unwrap();
         assert!(!fs::read_to_string(&config).unwrap().contains("shared"));
-        assert_eq!(trusted,fs::read_to_string(&global).unwrap());
+        assert_eq!(trusted, fs::read_to_string(&global).unwrap());
     }
 
     #[test]
@@ -335,16 +356,22 @@ enabled = true
         // Exercise newer schema without ever consulting the machine's actual Codex home.
         let newer = sb.dir.join("state_5.sqlite");
         fs::copy(db_path, &newer).unwrap();
-        Connection::open(&newer).unwrap().execute_batch(
-            r"ALTER TABLE threads ADD COLUMN rollout_path TEXT;
+        Connection::open(&newer)
+            .unwrap()
+            .execute_batch(
+                r"ALTER TABLE threads ADD COLUMN rollout_path TEXT;
               ALTER TABLE threads ADD COLUMN tokens_used INTEGER DEFAULT 42;
-              UPDATE threads SET rollout_path='\\?\E:\code\legacy\rollout.jsonl';"
-        ).unwrap();
+              UPDATE threads SET rollout_path='\\?\E:\code\legacy\rollout.jsonl';",
+            )
+            .unwrap();
         let rows = codex::list_codex_sessions(true).unwrap();
         assert_eq!(rows.len(), 2);
         for row in rows {
             assert_eq!(row.cwd.as_deref(), Some(r"E:\code\legacy"));
-            assert_eq!(row.rollout_path.as_deref(), Some(r"E:\code\legacy\rollout.jsonl"));
+            assert_eq!(
+                row.rollout_path.as_deref(),
+                Some(r"E:\code\legacy\rollout.jsonl")
+            );
         }
     }
 
