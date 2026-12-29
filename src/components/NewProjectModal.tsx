@@ -238,8 +238,7 @@ export function NewProjectModal({
                 onChange={(e) => setWritePolicy(e.target.checked)}
                 className="rounded accent-emerald-600"
               />
-              创建项目 <code className="font-mono">AGENTS.md</code>（含{" "}
-              <code className="font-mono">CLAUDE.md</code> 指针）并写入你的版本发布规范
+              创建项目 <code className="font-mono">AGENTS.md</code>并写入你的版本发布规范
             </label>
           </div>
 

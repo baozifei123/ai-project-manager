@@ -343,11 +343,11 @@ describe("matchesHealthFilter", () => {
     expect(resolvePrimaryInitDocName(dualProj.health.aiInit)).toBe("AGENTS.md");
     const dualRefresh = buildInitRefreshPrompt(dualProj);
     expect(dualRefresh).toContain("AGENTS.md");
-    expect(dualRefresh).toContain("@AGENTS.md");
+    expect(dualRefresh).not.toContain("@AGENTS.md");
 
     const createPrompt = buildInitCreatePrompt(uninitGeneral);
     expect(createPrompt).toContain("AGENTS.md");
-    expect(createPrompt).toContain("@AGENTS.md");
+    expect(createPrompt).not.toContain("@AGENTS.md");
     expect(createPrompt).toContain("演进优先原则");
     expect(createPrompt).toContain("docs/AGENT_REFERENCE.md");
     expect(matchesHealthFilter(uninitGeneral, "dirty_git")).toBe(false);
