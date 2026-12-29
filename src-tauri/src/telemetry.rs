@@ -882,7 +882,7 @@ where
         }
     }
 
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = crate::claude_config::home_dir() {
         let claude_dir = home.join(".claude").join("projects");
         match sync_claude_files_at(db, &claude_dir, true) {
             Ok(s) if !s.source_exists => {
@@ -990,7 +990,7 @@ where
 
     match sync_agy_sessions(db, true) {
         Ok(updated) => {
-            let agy_exists = dirs::home_dir()
+            let agy_exists = crate::claude_config::home_dir()
                 .map(|h| h.join(".gemini").join("antigravity"))
                 .is_some_and(|p| p.is_dir());
             statuses.insert(
@@ -1080,7 +1080,7 @@ where
         }
     }
 
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = crate::claude_config::home_dir() {
         let cc_db = home.join(".cc-switch").join("cc-switch.db");
         if cc_db.is_file() {
             match sync_cc_switch_hourly(db, &cc_db, true) {
@@ -2033,15 +2033,12 @@ struct ClaudeFileParseOutcome {
 }
 
 fn parse_claude_file_unified(
-    path: &Path,
-    key: String,
-    mtime_ns: String,
-    file_size: i64,
-    mtime_secs: i64,
+    input: DiscoveredJsonl,
     prev: Option<&CachedClaudeFileRow>,
     zone: &str,
     force_full: bool,
 ) -> Result<ClaudeFileParseOutcome, String> {
+    let DiscoveredJsonl { ref path, key, mtime_ns, file_size, mtime_secs } = input;
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let actual_len = file.metadata().map_err(|e| e.to_string())?.len();
     let expected_prev = prev.map(CachedClaudeFileRow::checkpoint);
@@ -2773,7 +2770,7 @@ pub fn sync_claude_files_at(
         .lock()
         .map_err(|e| format!("Claude 遥测锁失败: {e}"))?;
     let zone = timezone_key();
-    let is_default_claude_dir = dirs::home_dir()
+    let is_default_claude_dir = crate::claude_config::home_dir()
         .map(|h| h.join(".claude").join("projects") == directory)
         .unwrap_or(false);
     let claude_watched = is_default_claude_dir && WATCHED_CLAUDE.load(Ordering::Acquire);
@@ -2957,11 +2954,7 @@ pub fn sync_claude_files_at(
             .map(|(item, prev)| {
                 let p = item.path.clone();
                 let res = parse_claude_file_unified(
-                    &item.path,
-                    item.key,
-                    item.mtime_ns,
-                    item.file_size,
-                    item.mtime_secs,
+                    item,
                     prev.as_ref(),
                     &zone,
                     force_full,
@@ -3244,7 +3237,7 @@ pub fn sync_claude_files_at(
         if !changing_paths.is_empty() || !failed_paths.is_empty() {
             if let Ok(mut g) = dirty_claude_paths().lock() {
                 let set = g.get_or_insert_with(HashSet::new);
-                for p in changing_paths.into_iter().chain(failed_paths.into_iter()) {
+                for p in changing_paths.into_iter().chain(failed_paths) {
                     set.insert(p);
                 }
             }
@@ -4745,7 +4738,7 @@ pub fn sync_agy_sessions(db: &Database, force_full: bool) -> Result<bool, String
 
     DIRTY_AGY.swap(false, Ordering::AcqRel);
 
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = crate::claude_config::home_dir() else {
         return Ok(false);
     };
     let cli_db = home
@@ -5425,7 +5418,7 @@ pub fn ensure_analytics_fresh(
     let projects = db.list_projects()?;
     let git_repos_synced = sync_git_commits(db, &projects, force_full).unwrap_or(0);
 
-    let claude_files_parsed = if let Some(home) = dirs::home_dir() {
+    let claude_files_parsed = if let Some(home) = crate::claude_config::home_dir() {
         let claude_dir = home.join(".claude").join("projects");
         sync_claude_files_at(db, &claude_dir, force_full)
             .map(|s| s.parsed_files as usize)
@@ -5458,7 +5451,7 @@ pub fn start_telemetry_watcher_and_prewarm(db: Database, app_handle: Option<taur
     let prewarm_db = db.clone();
     std::thread::spawn(move || {
         let _ = ensure_analytics_fresh(&prewarm_db, None, false);
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = crate::claude_config::home_dir() {
             let cc_db = home.join(".cc-switch").join("cc-switch.db");
             if cc_db.is_file() {
                 let _ = sync_cc_switch_hourly(&prewarm_db, &cc_db, false);
@@ -5503,7 +5496,7 @@ pub fn start_telemetry_watcher_and_prewarm(db: Database, app_handle: Option<taur
             return;
         };
 
-        let Some(home) = dirs::home_dir() else {
+        let Some(home) = crate::claude_config::home_dir() else {
             return;
         };
         let t3_override = db
@@ -6401,11 +6394,13 @@ fn claude_sync_cross_process_cas_prevents_duplicate_delta_accumulation() {
         .as_nanos()
         .to_string();
     let stale_out = parse_claude_file_unified(
-        &jsonl,
-        key.clone(),
-        mtime_ns,
-        meta.len() as i64,
-        Utc::now().timestamp(),
+        DiscoveredJsonl {
+            path: jsonl.clone(),
+            key: key.clone(),
+            mtime_ns,
+            file_size: meta.len() as i64,
+            mtime_secs: Utc::now().timestamp(),
+        },
         Some(&stale_prev),
         &timezone_key(),
         false,

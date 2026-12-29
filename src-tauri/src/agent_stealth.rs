@@ -45,7 +45,7 @@ impl StealthPaths {
     }
 
     pub fn default_user() -> Result<Self, String> {
-        let home = dirs::home_dir().ok_or_else(|| "无法获取用户主目录".to_string())?;
+        let home = crate::claude_config::home_dir().ok_or_else(|| "无法获取用户主目录".to_string())?;
         Ok(Self::from_claude_dir(&home.join(".claude")))
     }
 }
@@ -672,6 +672,7 @@ impl StealthFileLock {
         let lock_path = vault_dir.join(".stealth.lock");
         let file = fs::OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&lock_path)

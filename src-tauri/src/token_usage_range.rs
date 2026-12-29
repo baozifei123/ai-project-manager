@@ -837,7 +837,7 @@ pub fn get_token_usage_range_at(
 }
 
 pub fn get_token_usage_range(db: &Database, start_date: &str, end_date: &str) -> Result<TokenRangeOverview, String> {
-    let directory = dirs::home_dir().ok_or("无法定位用户主目录")?.join(".claude").join("projects");
+    let directory = crate::claude_config::home_dir().ok_or("无法定位用户主目录")?.join(".claude").join("projects");
     get_token_usage_range_at(db, &directory, start_date, end_date)
 }
 
@@ -1287,7 +1287,7 @@ pub fn get_token_session_leaderboard_range(
     start_date: Option<&str>,
     end_date: Option<&str>,
 ) -> Result<TokenSessionLeaderboard, String> {
-    let directory = dirs::home_dir()
+    let directory = crate::claude_config::home_dir()
         .ok_or("无法定位用户主目录")?
         .join(".claude")
         .join("projects");
@@ -1885,7 +1885,7 @@ mod tests {
         }
         let cache_len = worktree_main_repo_cache().lock().unwrap().entries.len();
         assert!(
-            cache_len <= WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES && cache_len >= 1_000,
+            (1_000..=WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES).contains(&cache_len),
             "cache must evict boundedly via LRU instead of clearing all entries, got len={cache_len}"
         );
         let p3 = test_disk_probes_for_key(&hot_str);

@@ -95,23 +95,11 @@ mod codex_adversarial_tests {
     }
 
     #[test]
-    fn adv_2_real_config_toml_lossless_roundtrip_and_hooks_count() {
+    fn adv_2_config_toml_lossless_roundtrip_and_hooks_count() {
         let _lock = ENV_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
         let sb = Sandbox::new("real-cfg");
 
-        // Copy real user ~/.codex/config.toml if present, otherwise use complex synthetic replica
-        let real_cfg = dirs::home_dir().map(|h| h.join(".codex").join("config.toml"));
-        let sample = if let Some(ref p) = real_cfg {
-            if p.is_file() {
-                fs::read_to_string(p).unwrap()
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
-        let initial = if sample.is_empty() {
-            r#"# Top comment must survive
+        let initial = r#"# Top comment must survive
 model = "gpt-5.4"
 
 [projects.'E:\code\demo']
@@ -133,14 +121,7 @@ approved = true
 [plugins."plan@openai-bundled"]
 enabled = true
 "#
-            .to_string()
-        } else if sample.contains("[[hooks.") {
-            format!("# adversarial-canary-comment-999\n{sample}")
-        } else {
-            format!(
-                "# adversarial-canary-comment-999\n{sample}\n\n[[hooks.SessionStart]]\ncommand = \"echo hi\"\n\n[[hooks.PostToolUse]]\ncommand = \"echo done\"\n"
-            )
-        };
+            .to_string();
 
         let cfg_path = sb.dir.join("config.toml");
         fs::write(&cfg_path, &initial).unwrap();
@@ -322,7 +303,7 @@ enabled = true
     }
 
     #[test]
-    fn adv_5_sqlite_schema_drift_and_real_db_read_only_copy() {
+    fn adv_5_sqlite_schema_drift_and_verbatim_rollout_paths() {
         let _lock = ENV_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
         let sb = Sandbox::new("sqlite-adv");
 
@@ -351,27 +332,19 @@ enabled = true
         let all = codex::list_codex_sessions(true).unwrap();
         assert_eq!(all.len(), 2);
 
-        // 2. Copy real state_5.sqlite if present and verify zero panics & verbatim stripped
-        if let Some(real_db) = dirs::home_dir().map(|h| h.join(".codex").join("state_5.sqlite")) {
-            if real_db.is_file() {
-                let copy_dst = sb.dir.join("state_5.sqlite");
-                fs::copy(&real_db, &copy_dst).unwrap();
-                let real_rows = codex::list_codex_sessions(true).unwrap();
-                for r in &real_rows {
-                    if let Some(ref c) = r.cwd {
-                        assert!(
-                            !c.starts_with(r"\\?\"),
-                            "verbatim prefix leaked in cwd: {c}"
-                        );
-                    }
-                    if let Some(ref rp) = r.rollout_path {
-                        assert!(
-                            !rp.starts_with(r"\\?\"),
-                            "verbatim prefix leaked in rollout_path: {rp}"
-                        );
-                    }
-                }
-            }
+        // Exercise newer schema without ever consulting the machine's actual Codex home.
+        let newer = sb.dir.join("state_5.sqlite");
+        fs::copy(db_path, &newer).unwrap();
+        Connection::open(&newer).unwrap().execute_batch(
+            r"ALTER TABLE threads ADD COLUMN rollout_path TEXT;
+              ALTER TABLE threads ADD COLUMN tokens_used INTEGER DEFAULT 42;
+              UPDATE threads SET rollout_path='\\?\E:\code\legacy\rollout.jsonl';"
+        ).unwrap();
+        let rows = codex::list_codex_sessions(true).unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row.cwd.as_deref(), Some(r"E:\code\legacy"));
+            assert_eq!(row.rollout_path.as_deref(), Some(r"E:\code\legacy\rollout.jsonl"));
         }
     }
 

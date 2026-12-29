@@ -111,7 +111,7 @@ fn queue_retries_only_changed_projects_and_respects_gates() {
         Ok(true)
     })
     .unwrap());
-    assert_eq!(seen, [p.id.clone()]);
+    assert_eq!(seen, std::slice::from_ref(&p.id));
     db.set_setting("primary_workbench", "t3").unwrap();
     update("standby");
     assert_eq!(db.get_setting(PENDING).unwrap().unwrap(), "[]");

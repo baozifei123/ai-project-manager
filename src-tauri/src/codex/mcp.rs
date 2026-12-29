@@ -42,7 +42,8 @@ pub(crate) fn mcp_table(cfg: &Value) -> Option<Table> {
                 tbl["env"] = Item::Table(env_tbl);
             }
         }
-    } else if let Some(url) = cfg.get("url").and_then(|v| v.as_str()) {
+    } else {
+        let url = cfg.get("url").and_then(Value::as_str)?;
         tbl["url"] = toml_edit::value(url);
         if let Some(hdrs) = cfg.get("headers").and_then(|v| v.as_object()) {
             if !hdrs.is_empty() {
@@ -55,10 +56,7 @@ pub(crate) fn mcp_table(cfg: &Value) -> Option<Table> {
                 tbl["http_headers"] = Item::Table(h_tbl);
             }
         }
-    } else {
-        return None;
     }
-
     Some(tbl)
 }
 

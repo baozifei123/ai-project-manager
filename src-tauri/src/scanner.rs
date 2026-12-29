@@ -2901,6 +2901,8 @@ mod tests {
     #[ignore]
     fn bench_real_local_performance() {
         use std::time::Instant;
+        let repo = std::env::var("AI_PM_BENCH_REPO")
+            .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
         // 1. Benchmark T3 FTS5 search
         let t0 = Instant::now();
         let hits = crate::t3code::search_t3_messages(None, "项目管理器", None, 40).unwrap_or_default();
@@ -2909,7 +2911,7 @@ mod tests {
 
         // 2. Benchmark T3 SQLite direct project thread list
         let t1 = Instant::now();
-        let threads = crate::t3code::list_t3_project_threads(None, r"E:\code\AI项目管理器").unwrap_or_default();
+        let threads = crate::t3code::list_t3_project_threads(None, &repo).unwrap_or_default();
         let t3_threads_ms = t1.elapsed().as_secs_f64() * 1000.0;
         eprintln!("[BENCH] list_t3_project_threads(sqlite): {:.2} ms ({} threads)", t3_threads_ms, threads.len());
 
@@ -2947,7 +2949,7 @@ mod tests {
 
         // 5. Benchmark inspect_git_workflow parallelized
         let t6 = Instant::now();
-        let wf = crate::git_ops::inspect_git_workflow(r"E:\code\AI项目管理器").unwrap();
+        let wf = crate::git_ops::inspect_git_workflow(&repo).unwrap();
         let git_wf_ms = t6.elapsed().as_secs_f64() * 1000.0;
         eprintln!(
             "[BENCH] inspect_git_workflow(parallel): {:.2} ms (branch={:?}, commits={})",

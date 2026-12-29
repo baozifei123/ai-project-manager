@@ -525,7 +525,7 @@ fn collect(
 pub fn check(t3_override: Option<&str>, action: Option<Action>) -> Result<Report, String> {
     let home = codex::codex_home_dir();
     let t3 = t3code::resolve_t3_home(t3_override);
-    let cc = dirs::home_dir().map(|p| p.join(".cc-switch/cc-switch.db"));
+    let cc = crate::claude_config::home_dir().map(|p| p.join(".cc-switch/cc-switch.db"));
     let root = installed_root();
     let _lock = codex::config_lock()
         .lock()
