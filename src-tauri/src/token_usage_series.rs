@@ -1954,6 +1954,10 @@ mod tests {
             .to_string();
         let wt_beta_path = fake_t3.join("worktrees").join("beta-app").join("feat-x");
         fs::create_dir_all(&wt_beta_path).unwrap();
+        // Existing directories require a live Git link. Only deleted worktrees use name fallback.
+        let gitdir = proj_beta_dir.join(".git/worktrees/feat-x");
+        fs::create_dir_all(&gitdir).unwrap();
+        fs::write(wt_beta_path.join(".git"), format!("gitdir: {}\n", gitdir.display())).unwrap();
         let wt_beta_uri = url::Url::from_directory_path(&wt_beta_path)
             .unwrap()
             .to_string();

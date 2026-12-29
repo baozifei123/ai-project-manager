@@ -2120,6 +2120,12 @@ impl BackupPayload {
         if self.version != 1 {
             return Err(format!("不支持的备份版本: {}", self.version));
         }
+        let mut orca_ids = std::collections::HashSet::new();
+        for row in &self.orca_archived_sessions {
+            if row.session_id.trim().is_empty() || !orca_ids.insert(&row.session_id) {
+                return Err(format!("Orca 归档 sessionId 为空或重复: {}", row.session_id));
+            }
+        }
         let mut ids = std::collections::HashSet::new();
         let mut paths = std::collections::HashSet::new();
         for p in &self.projects {

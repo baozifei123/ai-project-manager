@@ -298,6 +298,12 @@ pub fn handle_batch(
             return Err(format!("筛选条件 --{key} 不能为空"));
         }
     }
+    if args.positionals.len() > 1
+        || (!args.positionals.is_empty() && (args.has("cmd") || args.has("command")))
+        || args.positionals.first().is_some_and(|s| s.starts_with('-'))
+    {
+        return Err("批处理参数无效，请检查多余参数或单横线选项，筛选项目请用 --projects".into());
+    }
     let command = args
         .get("cmd")
         .or_else(|| args.get("command"))

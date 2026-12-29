@@ -106,7 +106,9 @@ pub(crate) enum WorktreeGitProbe {
     /// unreadable/invalid `.git` pointer, I/O error, or drive-relative/non-absolute path).
     /// Must NOT fall back to historical folder-name guessing.
     OtherGitBoundary,
-    /// No `.git` boundary found along the path hierarchy (e.g. deleted historical worktree).
+    /// Only a missing cwd without a Git boundary can be a deleted worktree.
+    MissingCwd,
+    /// Existing directory without a Git boundary.
     NoGitBoundary,
 }
 
@@ -376,14 +378,11 @@ fn resolve_git_worktree_probe_uncached(cwd: &str) -> WorktreeGitProbe {
                 return WorktreeGitProbe::OtherGitBoundary;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => {
-                if !cwd_missing {
-                    return WorktreeGitProbe::OtherGitBoundary;
-                }
-            }
+            Err(_) => return WorktreeGitProbe::OtherGitBoundary,
         }
         cur = match cur.parent() {
             Some(parent) if parent != cur => parent,
+            _ if cwd_missing => return WorktreeGitProbe::MissingCwd,
             _ => return WorktreeGitProbe::NoGitBoundary,
         };
     }
@@ -616,7 +615,7 @@ impl<'a, T> ProjectCwdMatcher<'a, T> {
 
         // 4. Fallback for historical/deleted T3 or Orca worktrees ONLY when no explicit
         //    Git boundary (normal `.git` dir, submodule `.git` file, or I/O error) was hit.
-        if probe == WorktreeGitProbe::NoGitBoundary {
+        if probe == WorktreeGitProbe::MissingCwd {
             if let Some(wt_folder) = extract_t3_worktree_project_folder(&cwd_key)
                 .or_else(|| extract_orca_worktree_project_folder(&cwd_key))
             {
@@ -1795,6 +1794,15 @@ mod tests {
 
         // 3. Explicit Git boundary under `orca/workspaces/alpha/wt/`:
         //    both normal `.git` dir AND submodule `.git` file MUST NOT fall back to historical name matching!
+        let outside = temp.path().join("outside/orca/workspaces/alpha");
+        let plain = outside.join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        assert!(matcher.match_cwd(Some(&plain.to_string_lossy())).is_none());
+        assert_eq!(
+            matcher.match_cwd(Some(&outside.join("deleted").to_string_lossy())).map(|p| &p.id),
+            Some(&alpha.id)
+        );
+
         let orca_normal_git = temp
             .path()
             .join("orca")

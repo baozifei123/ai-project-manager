@@ -372,12 +372,10 @@ struct ProcessIdentity {
     image_name: String,
 }
 
-#[derive(Debug, Clone, Default)]
+/// Only populated for unambiguous, target-bound process start records.
+#[derive(Debug, Clone)]
 struct PidOwnershipEvidence {
-    /// Explicit `startedAt` / `createdAt` from `roster.json` or `sessions/<pid>.json` (Unix ms).
-    started_at_ms: Option<i64>,
-    /// File modification time of `roster.json` or `sessions/<pid>.json` (Unix ms) as upper bound.
-    record_mtime_ms: Option<i64>,
+    started_at_ms: i64,
 }
 
 trait ProcessControl {
@@ -572,7 +570,7 @@ fn is_claude_runtime_image(image_name: &str) -> bool {
 fn parse_timestamp_to_ms(val: &Value) -> Option<i64> {
     if let Some(n) = val.as_i64() {
         // Distinguish seconds vs milliseconds
-        return Some(if n < 10_000_000_000 { n * 1000 } else { n });
+        return if n < 10_000_000_000 { n.checked_mul(1000) } else { Some(n) };
     }
     if let Some(s) = val.as_str() {
         if let Ok(dt) = DateTime::parse_from_rfc3339(s.trim()) {
@@ -582,18 +580,6 @@ fn parse_timestamp_to_ms(val: &Value) -> Option<i64> {
     None
 }
 
-fn file_mtime_ms(path: &Path) -> Option<i64> {
-    fs::metadata(path)
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_millis() as i64)
-}
-
-/// Verifies whether `pid` currently belongs to a Claude runtime process consistent with the
-/// recorded session metadata (image name + process creation time bounds).
 fn verify_pid_for_termination<P: ProcessControl>(
     ctrl: &P,
     pid: u32,
@@ -604,7 +590,7 @@ fn verify_pid_for_termination<P: ProcessControl>(
         return Ok(None);
     }
     let Some(ident) = ctrl.inspect_process(pid) else {
-        return Ok(None);
+        return Err(format!("PID {pid} 无法读取进程身份，已跳过终止"));
     };
     if !is_claude_runtime_image(&ident.image_name) {
         return Err(format!(
@@ -613,32 +599,15 @@ fn verify_pid_for_termination<P: ProcessControl>(
         ));
     }
     let Some(ev) = evidence else {
-        return Err(format!("PID {pid} 缺少归属时间依据，无法确认身份，已跳过终止"));
+        return Err(format!("PID {pid} 缺少匹配任务或会话的启动时间，无法确认归属，已跳过终止"));
     };
-    if let Some(started) = ev.started_at_ms {
-        if (ident.created_at_ms - started).abs() > 30_000 {
-            return Err(format!(
-                "PID {pid} 启动时间与会话记录不匹配（疑似 PID 复用），已跳过终止"
-            ));
-        }
-        return Ok(Some(ident));
+    // Some records have second precision. A file's mtime says nothing about process creation.
+    if ident.created_at_ms.abs_diff(ev.started_at_ms) > 1_000
+        || state_created_at_ms.is_some_and(|t| ident.created_at_ms < t.saturating_sub(60_000))
+    {
+        return Err(format!("PID {pid} 启动时间与会话记录不匹配（疑似 PID 复用），已跳过终止"));
     }
-    if let Some(mtime) = ev.record_mtime_ms {
-        if ident.created_at_ms > mtime + 15_000 {
-            return Err(format!(
-                "PID {pid} 启动时间晚于会话登记文件（疑似 PID 复用），已跳过终止"
-            ));
-        }
-        if let Some(state_created) = state_created_at_ms {
-            if ident.created_at_ms < state_created - 60_000 {
-                return Err(format!(
-                    "PID {pid} 启动时间早于任务创建时间（疑似 PID 复用），已跳过终止"
-                ));
-            }
-        }
-        return Ok(Some(ident));
-    }
-    Err(format!("PID {pid} 缺少可核验时间戳，已跳过终止"))
+    Ok(Some(ident))
 }
 
 fn terminate_verified_pids_with<P: ProcessControl>(
@@ -777,6 +746,7 @@ impl StealthFileLock {
             .write(true)
             .open(&lock_path)
             .map_err(|e| format!("打开隐身跨进程锁失败: {e}"))?;
+        file.lock().map_err(|e| format!("获取隐身跨进程文件锁失败: {e}"))?;
         Ok(Self { _file: file })
     }
 }
@@ -852,9 +822,7 @@ pub fn set_agent_session_pins_at(
     ids: &[String],
     pinned: bool,
 ) -> Result<usize, String> {
-    let _guard = STEALTH_OP_LOCK
-        .lock()
-        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let _guard = acquire_stealth_write_lock(paths)?;
     let mut unique = HashSet::new();
     for id in ids {
         validate_job_id(id)?;
@@ -890,9 +858,7 @@ pub fn set_agent_session_pins(ids: &[String], pinned: bool) -> Result<usize, Str
 /// Remove pins from `~/.claude/jobs/pins.json` for visible offline sessions whose state is
 /// `stopped`, `done`, or `unknown`. Active/live/working/blocked pinned sessions stay untouched.
 pub fn unpin_stopped_agent_sessions_at(paths: &StealthPaths) -> Result<usize, String> {
-    let _guard = STEALTH_OP_LOCK
-        .lock()
-        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let _guard = acquire_stealth_write_lock(paths)?;
     let mut pins = load_pins_for_update(paths)?;
     if pins.is_empty() {
         return Ok(0);
@@ -939,14 +905,12 @@ pub fn unpin_stopped_agent_sessions() -> Result<usize, String> {
 /// Remove orphaned pin IDs from `~/.claude/jobs/pins.json` whose job directory no longer exists
 /// in either `~/.claude/jobs/` or `~/.claude/jobs-stealth/` (nor in manifest.hidden).
 pub fn prune_orphan_agent_pins_at(paths: &StealthPaths) -> Result<usize, String> {
-    let _guard = STEALTH_OP_LOCK
-        .lock()
-        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let _guard = acquire_stealth_write_lock(paths)?;
     let mut pins = load_pins_for_update(paths)?;
     if pins.is_empty() {
         return Ok(0);
     }
-    let manifest = load_manifest(paths);
+    let manifest = load_manifest_checked(paths)?;
     let before = pins.len();
     pins.retain(|id| {
         paths.jobs_dir.join(id).is_dir()
@@ -1396,63 +1360,62 @@ fn reconcile_manifest_with_vault(paths: &StealthPaths, manifest: &mut StealthMan
     changed
 }
 
-fn collect_live_pid_evidence(paths: &StealthPaths) -> HashMap<u32, PidOwnershipEvidence> {
-    let mut out: HashMap<u32, PidOwnershipEvidence> = HashMap::new();
-
+fn collect_live_pid_evidence(
+    paths: &StealthPaths,
+    job_id: &str,
+    session_id: Option<&str>,
+) -> HashMap<u32, PidOwnershipEvidence> {
+    let mut evidence = HashMap::new();
+    let mut conflicts = HashSet::new();
+    let mut record = |worker: Option<&str>, row: &Value| {
+        let Some(pid) = row["pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else {
+            return;
+        };
+        let job = row["jobId"].as_str();
+        let sid = row["sessionId"].as_str();
+        // Never combine another session's timestamp with a stale PID from the roster.
+        if worker.is_some_and(|id| id != job_id)
+            || job.is_some_and(|id| id != job_id)
+            || sid.zip(session_id).is_some_and(|(a, b)| a != b)
+        {
+            conflicts.insert(pid);
+            return;
+        }
+        let matches_session = sid.is_some_and(|s| !s.is_empty() && Some(s) == session_id);
+        if worker.is_none() && job.is_none() && !matches_session {
+            return;
+        }
+        if let Some(started_at_ms) = parse_timestamp_to_ms(&row["startedAt"]) {
+            let ev = evidence.entry(pid).or_insert(PidOwnershipEvidence { started_at_ms });
+            if ev.started_at_ms.abs_diff(started_at_ms) > 1_000 {
+                conflicts.insert(pid);
+            }
+        }
+    };
     if let Ok(raw) = fs::read_to_string(&paths.roster_file) {
-        let roster_mtime = file_mtime_ms(&paths.roster_file);
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            if let Some(workers) = val.get("workers").and_then(|v| v.as_object()) {
-                for w in workers.values() {
-                    if let Some(pid) = w.get("pid").and_then(|v| v.as_u64()).map(|n| n as u32) {
-                        let started = w
-                            .get("startedAt")
-                            .or_else(|| w.get("createdAt"))
-                            .and_then(parse_timestamp_to_ms);
-                        let entry = out.entry(pid).or_default();
-                        if entry.started_at_ms.is_none() {
-                            entry.started_at_ms = started;
-                        }
-                        if entry.record_mtime_ms.is_none() {
-                            entry.record_mtime_ms = roster_mtime;
-                        }
-                    }
+            if let Some(workers) = val["workers"].as_object() {
+                for (id, row) in workers {
+                    record(Some(id), row);
                 }
             }
         }
     }
-
     if let Ok(entries) = fs::read_dir(&paths.sessions_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.extension().and_then(|s| s.to_str()) != Some("json") {
                 continue;
             }
-            let Ok(raw) = fs::read_to_string(&p) else {
-                continue;
-            };
-            let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-                continue;
-            };
-            let Some(pid) = val.get("pid").and_then(|v| v.as_u64()).map(|n| n as u32) else {
-                continue;
-            };
-            let started = val
-                .get("startedAt")
-                .or_else(|| val.get("createdAt"))
-                .and_then(parse_timestamp_to_ms);
-            let mtime = file_mtime_ms(&p);
-            let ev = out.entry(pid).or_default();
-            if started.is_some() {
-                ev.started_at_ms = started;
-            }
-            if mtime.is_some() {
-                ev.record_mtime_ms = mtime;
+            if let Ok(raw) = fs::read_to_string(p) {
+                if let Ok(row) = serde_json::from_str::<Value>(&raw) {
+                    record(None, &row);
+                }
             }
         }
     }
-
-    out
+    evidence.retain(|pid, _| !conflicts.contains(pid));
+    evidence
 }
 
 /// Strictly read-only inspection of Claude Agent stealth state.
@@ -2532,7 +2495,6 @@ fn hide_agent_sessions_with_policy(
     let mut pins = load_pins_for_update(paths)?;
     let (by_job_id, by_session_id, status_by_job, status_by_sid) =
         collect_live_sessions_unified(paths);
-    let pid_evidence = collect_live_pid_evidence(paths);
     let protected_paths: HashSet<String> = manifest
         .protected_project_paths
         .iter()
@@ -2623,6 +2585,8 @@ fn hide_agent_sessions_with_policy(
             std::thread::sleep(Duration::from_millis(300));
             let remaining: Vec<u32> = pids.iter().copied().filter(|&pid| is_pid_alive(pid)).collect();
             if !remaining.is_empty() {
+                // Refresh ownership after the graceful stop, immediately before the fallback.
+                let pid_evidence = collect_live_pid_evidence(paths, id, raw.session_id.as_deref());
                 let state_created_ms = raw
                     .created_at
                     .as_deref()
@@ -4213,9 +4177,7 @@ pub fn restore_deleted_agent_sessions_at(
             message: "未选择任何会话".to_string(),
         });
     }
-    let _guard = STEALTH_OP_LOCK
-        .lock()
-        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let _guard = acquire_stealth_write_lock(paths)?;
 
     let canon_projects = fs::canonicalize(&paths.projects_dir)
         .map_err(|e| format!("无法访问 ~/.claude/projects 目录: {e}"))?;
@@ -4227,7 +4189,7 @@ pub fn restore_deleted_agent_sessions_at(
         Vec::new()
     };
     let mut pins_changed = false;
-    let manifest = load_manifest(paths);
+    let manifest = load_manifest_checked(paths)?;
 
     let mut restored = Vec::new();
     let mut skipped = Vec::new();
@@ -4364,7 +4326,7 @@ pub fn restore_deleted_agent_sessions_at(
     }
 
     if pins_changed {
-        let _ = save_pins(paths, &pins);
+        save_pins(paths, &pins)?;
     }
 
     let mut parts = Vec::new();
@@ -4837,6 +4799,25 @@ mod tests {
         assert!(load_pins(&paths).contains(&"a1b2c3d4".to_string()));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pin_update_waits_for_other_vault_writer_before_reading_pins() {
+        let (root, paths) = make_temp_claude_env();
+        write_job(&paths, "aa110001", "one", "C:/demo", "stopped");
+        let other_writer = StealthFileLock::acquire(&paths.vault_dir).unwrap();
+        let other_paths = paths.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            tx.send(set_agent_session_pins_at(&other_paths, &["aa110001".into()], true)).unwrap();
+        });
+        assert!(matches!(rx.recv_timeout(Duration::from_millis(150)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+        save_pins(&paths, &["bb220002".into()]).unwrap();
+        drop(other_writer);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap(), 1);
+        writer.join().unwrap();
+        assert_eq!(load_pins(&paths), vec!["bb220002", "aa110001"]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5782,7 +5763,7 @@ mod tests {
             1003,
             ProcessIdentity {
                 pid: 1003,
-                created_at_ms: 1_700_000_002_000,
+                created_at_ms: 1_700_000_000_200,
                 image_name: "claude.exe".into(),
             },
         );
@@ -5800,28 +5781,23 @@ mod tests {
             procs,
             terminated: Mutex::new(Vec::new()),
         };
-        let mut evidence = HashMap::new();
-        evidence.insert(
-            1001,
-            PidOwnershipEvidence {
-                started_at_ms: Some(1_700_000_000_000),
-                record_mtime_ms: Some(1_700_000_001_000),
-            },
-        );
-        evidence.insert(
-            1002,
-            PidOwnershipEvidence {
-                started_at_ms: Some(1_700_000_000_000),
-                record_mtime_ms: Some(1_700_000_001_000),
-            },
-        );
-        evidence.insert(
-            1003,
-            PidOwnershipEvidence {
-                started_at_ms: Some(1_700_000_000_000),
-                record_mtime_ms: Some(1_700_000_005_000),
-            },
-        );
+        let (root, paths) = make_temp_claude_env();
+        fs::write(&paths.roster_file, r#"{"workers":{"abc12345":{"pid":1002,"sessionId":"session-a"}}}"#).unwrap();
+        let current = collect_live_pid_evidence(&paths, "abc12345", Some("session-a"));
+        let err = terminate_verified_pids_with(&fake, &[1002], &current, Some(1_700_000_000_000), Duration::ZERO);
+        assert!(err.unwrap_err().contains("无法确认归属"));
+        let session_file = paths.sessions_dir.join("1002.json");
+        fs::write(&session_file, r#"{"pid":1002,"sessionId":"other","startedAt":1700000500000}"#).unwrap();
+        assert!(!collect_live_pid_evidence(&paths, "abc12345", Some("session-a")).contains_key(&1002));
+        fs::write(&session_file, r#"{"pid":1002,"sessionId":"session-a","startedAt":1700000500000}"#).unwrap();
+        assert!(collect_live_pid_evidence(&paths, "abc12345", Some("session-a")).contains_key(&1002));
+        fs::write(&paths.roster_file, r#"{"workers":{"other":{"pid":1002,"startedAt":1700000500000}}}"#).unwrap();
+        assert!(!collect_live_pid_evidence(&paths, "abc12345", Some("session-a")).contains_key(&1002));
+        fs::remove_dir_all(root).unwrap();
+
+        let evidence = [1001, 1002, 1003].into_iter()
+            .map(|pid| (pid, PidOwnershipEvidence { started_at_ms: 1_700_000_000_000 }))
+            .collect();
 
         let err_non_claude =
             terminate_verified_pids_with(&fake, &[1001], &evidence, None, Duration::from_millis(50));
@@ -5836,6 +5812,8 @@ mod tests {
         let err_no_ev =
             terminate_verified_pids_with(&fake, &[1004], &evidence, None, Duration::from_millis(50));
         assert!(err_no_ev.is_err());
+        let unreadable = terminate_verified_pids_with(&fake, &[1005], &evidence, None, Duration::ZERO);
+        assert!(unreadable.unwrap_err().contains("无法读取进程身份"));
         assert!(fake.terminated.lock().unwrap().is_empty());
 
         let ok_res =

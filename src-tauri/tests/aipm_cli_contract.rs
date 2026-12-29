@@ -826,6 +826,8 @@ fn p1_07_p1_08_p1_09_p1_12_p2_08_cli_safety_contracts_and_binary_health() {
         vec!["batch", "run", "--projects", ",", "--cmd", "echo ok", "--dry-run", "--json"],
         vec!["batch", "run", "--stage", "--cmd", "echo ok", "--dry-run", "--json"],
         vec!["batch", "run", "--group", "", "--cmd", "echo ok", "--dry-run", "--json"],
+        vec!["batch", "run", "-projects", "missing", "--cmd", "echo ok", "--dry-run", "--json"],
+        vec!["batch", "run", "--command", "echo ok", "extra", "--dry-run", "--json"],
         vec!["batch", "run", "--bogus-flag", "x", "--cmd", "echo ok", "--dry-run", "--json"],
     ] {
         let out = run_aipm(&bad_args, None, &envs);
@@ -875,6 +877,26 @@ fn p1_07_p1_08_p1_09_p1_12_p2_08_cli_safety_contracts_and_binary_health() {
     assert!(exp_out.status.success());
     let mut payload: Value =
         serde_json::from_str(&fs::read_to_string(&export_file).unwrap()).unwrap();
+    let mut duplicate = payload.clone();
+    duplicate["orcaArchivedSessions"] = serde_json::json!([
+        {"sessionId":"dup", "archivedAt":"2026-12-29"},
+        {"sessionId":"dup", "archivedAt":"2026-12-28"}
+    ]);
+    fs::write(&export_file, duplicate.to_string()).unwrap();
+    let mut errors = Vec::new();
+    for dry in [true, false] {
+        let path = export_file.to_string_lossy();
+        let mut args = vec!["backup", "import", path.as_ref(), "--json"];
+        if dry {
+            args.push("--dry-run");
+        }
+        let out = run_aipm(&args, None, &envs);
+        assert!(!out.status.success());
+        errors.push(parse_stdout_json(&out)["error"].as_str().unwrap().to_owned());
+    }
+    assert!(errors[0].contains("sessionId"));
+    assert_eq!(errors[0], errors[1]);
+
     payload["version"] = Value::from(999);
     fs::write(&export_file, serde_json::to_string_pretty(&payload).unwrap()).unwrap();
 

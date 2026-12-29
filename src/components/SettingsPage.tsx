@@ -1295,7 +1295,7 @@ export function SettingsPage({
                 项目 ↔ 会话联动
               </h2>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                归档项目时，四引擎会话随项目一起归档，运行中会话会跳过。恢复时只还原随项目归档的会话。
+                归档项目时，五引擎会话随项目一起归档，运行中会话会跳过。恢复时只还原随项目归档的会话。
               </p>
             </div>
             <button
@@ -1353,7 +1353,7 @@ export function SettingsPage({
                   自动同步 T3 项目状态与置顶
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  开启后，T3 项目的置顶和归档变更会同步到项目列表。「待命」项目保留独立的 T3 归档状态并保持活跃；手动归档和恢复始终联动四引擎。
+                  开启后，T3 项目的置顶和归档变更会同步到项目列表。「待命」项目保留独立的 T3 归档状态并保持活跃；手动归档和恢复始终联动五引擎。
                 </div>
               </div>
             </label>
@@ -1409,7 +1409,7 @@ export function SettingsPage({
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
               <div>
                 <div className="font-medium text-[var(--text-primary)]">
-                  四引擎超期空闲归档阈值（天）
+                  五引擎超期空闲归档阈值（天）
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
                   项目列表与会话页的「归档超期」及命令面板统一使用此阈值，执行前均先预览数量。
@@ -1439,7 +1439,7 @@ export function SettingsPage({
               <span>
                 <span className="block font-medium">定时自动归档超期空闲会话</span>
                 <span className="mt-1 block text-[11px] text-[var(--text-muted)]">
-                  默认关闭。开启后每 10 分钟按上方天数检查四个引擎中已启用的会话，跳过运行中和置顶会话，绝不自动归档整个项目。
+                  默认关闭。开启后每 10 分钟按上方天数检查五个引擎中已启用的会话，跳过运行中和置顶会话，绝不自动归档整个项目。
                 </span>
               </span>
               <input type="checkbox" checked={draft.autoArchiveIdleSessions ?? false}
@@ -1777,7 +1777,7 @@ export function SettingsPage({
                     ) : null}
                   </div>
                   <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                    不唤起主窗口即可在当前屏幕居中瞬弹：秒搜项目/四引擎会话、Tab 原地展开项目动作、输入 <code className="font-mono">+ @项目 内容 !高</code> 1 秒记待改
+                    不唤起主窗口即可在当前屏幕居中瞬弹：秒搜项目/五引擎会话、Tab 原地展开项目动作、输入 <code className="font-mono">+ @项目 内容 !高</code> 1 秒记待改
                   </div>
                 </div>
                 <input

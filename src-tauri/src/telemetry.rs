@@ -2001,6 +2001,15 @@ fn extract_user_text_from_parsed(parsed: &RawClaudeLine) -> Option<String> {
     }
 }
 
+// Both mutation paths compare the same persisted identity, including the resume boundary.
+type ClaudeCheckpoint = (String, i64, Vec<u8>, u64, String);
+
+impl CachedClaudeFileRow {
+    fn checkpoint(&self) -> ClaudeCheckpoint {
+        (self.mtime_ns.clone(), self.file_size, self.head_hash.clone(), self.byte_offset, self.timezone_key.clone())
+    }
+}
+
 struct ClaudeFileParseOutcome {
     file_path: String,
     session_id: String,
@@ -2020,7 +2029,7 @@ struct ClaudeFileParseOutcome {
     daily_buckets: HashMap<(String, String), DailyTokenBucket>,
     changed_during_read: bool,
     /// Checkpoint observed prior to parsing for cross-process CAS verification inside BEGIN IMMEDIATE.
-    expected_prev: Option<(String, i64, Vec<u8>, u64)>,
+    expected_prev: Option<ClaudeCheckpoint>,
 }
 
 fn parse_claude_file_unified(
@@ -2035,14 +2044,7 @@ fn parse_claude_file_unified(
 ) -> Result<ClaudeFileParseOutcome, String> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let actual_len = file.metadata().map_err(|e| e.to_string())?.len();
-    let expected_prev = prev.map(|p| {
-        (
-            p.mtime_ns.clone(),
-            p.file_size,
-            p.head_hash.clone(),
-            p.byte_offset,
-        )
-    });
+    let expected_prev = prev.map(CachedClaudeFileRow::checkpoint);
 
     let session_id = path
         .file_stem()
@@ -2052,7 +2054,7 @@ fn parse_claude_file_unified(
 
     // Incremental resume requires:
     // 1. Not a forced full reparse.
-    // 2. Strictly larger file length (`actual_len > p.byte_offset`) so equal-length in-place
+    // 2. Strictly larger file length than the previous file (including a partial tail) so in-place
     //    rewrites with changed mtime ALWAYS fall back to a full reparse.
     // 3. Matching V2 boundary fingerprint covering both file head and bytes immediately before `p.byte_offset`.
     let can_resume = !force_full
@@ -2062,6 +2064,7 @@ fn parse_claude_file_unified(
                 && p.byte_offset > 0
                 && p.tail_msg_states_json != "PRUNED"
                 && actual_len > p.byte_offset
+                && actual_len > p.file_size.max(0) as u64
                 && compute_file_fingerprint(&mut file, p.byte_offset)
                     .is_ok_and(|fp| fp == p.head_hash)
         });
@@ -2100,11 +2103,9 @@ fn parse_claude_file_unified(
                 break;
             }
             let ends_with_newline = line.last() == Some(&b'\n');
-            if !ends_with_newline {
-                // Do not commit a partial trailing line without advancing `cursor` (prevents double-count next sync)
-                break;
-            }
+            if ends_with_newline {
                 cursor = cursor.saturating_add(n as u64);
+            }
                 let has_usage = has_bytes(&line, b"\"usage\"");
                 let need_title = first_title.is_none() && has_bytes(&line, b"\"user\"");
                 let need_cwd = first_cwd.is_none() && has_bytes(&line, b"\"cwd\"");
@@ -2114,7 +2115,7 @@ fn parse_claude_file_unified(
                 let parsed: RawClaudeLine = match serde_json::from_slice(&line) {
                     Ok(v) => v,
                     Err(_) => {
-                        if has_usage {
+                        if has_usage && ends_with_newline {
                             malformed = malformed.saturating_add(1);
                         }
                         continue;
@@ -2171,6 +2172,11 @@ fn parse_claude_file_unified(
                     continue;
                 };
 
+                // Count a complete final JSON value immediately, as in the full parser.
+                // A later append must reparse it, never add it again as a delta.
+                if !ends_with_newline {
+                    cursor = 0;
+                }
                 let inp = usage.input_tokens.unwrap_or(0);
                 let outp = usage.output_tokens.unwrap_or(0);
                 let cc = usage.cache_creation_input_tokens.unwrap_or(0);
@@ -2684,6 +2690,10 @@ fn collect_jsonl_entries(
     }
 }
 
+fn read_claude_checkpoint(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClaudeCheckpoint> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, i64>(3)?.max(0) as u64, row.get(4)?))
+}
+
 /// Ultra-light covering-index stamp read (~0.4 ms vs ~25 ms full table scan over JSON payloads).
 fn load_cached_claude_stamps(db: &Database) -> Result<HashMap<String, (String, i64, String)>, String> {
     db.with_read_conn(|conn| {
@@ -2935,8 +2945,10 @@ pub fn sync_claude_files_at(
         dirty_deleted_keys
     };
 
+    // Keep the indexed stamp scan cheap. Fetch full identities only for deletion candidates,
+    // and discard any candidate whose stamp already changed during discovery.
+    let stale_checkpoints = load_cached_claude_rows_for_keys(db, &pending_stale_paths)?;
     let mut round_inputs = to_parse;
-    let mut round_force_full = force_full;
     let mut any_db_written = false;
 
     for attempt in 0..4usize {
@@ -2952,7 +2964,7 @@ pub fn sync_claude_files_at(
                     item.mtime_secs,
                     prev.as_ref(),
                     &zone,
-                    round_force_full,
+                    force_full,
                 );
                 (p, res)
             })
@@ -3012,9 +3024,20 @@ pub fn sync_claude_files_at(
                     .prepare("DELETE FROM telemetry_claude_daily WHERE file_path = ?1")
                     .map_err(|e| e.to_string())?;
                 for sp in &stale_for_round {
-                    if !Path::new(sp).is_file() {
-                        let _ = del_daily.execute([sp]);
-                        let _ = del_file.execute([sp]);
+                    let Some(prev) = stale_checkpoints.get(sp) else { continue };
+                    let Some((mtime, size, tz)) = existing_stamps.get(sp) else { continue };
+                    if mtime != &prev.mtime_ns || *size != prev.file_size || tz != &prev.timezone_key {
+                        continue;
+                    }
+                    let live = check_cur.query_row([sp], read_claude_checkpoint)
+                        .optional().map_err(|e| e.to_string())?;
+                    if live != Some(prev.checkpoint()) {
+                        continue;
+                    }
+                    // A transient metadata error does not establish deletion.
+                    if matches!(fs::metadata(sp), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+                        del_daily.execute([sp]).map_err(|e| e.to_string())?;
+                        del_file.execute([sp]).map_err(|e| e.to_string())?;
                         wrote = true;
                     }
                 }
@@ -3075,57 +3098,12 @@ pub fn sync_claude_files_at(
                     .map_err(|e| e.to_string())?;
 
                 for out in ok_outcomes {
-                    let live_row: Option<(String, i64, Vec<u8>, u64, String)> = check_cur
-                        .query_row([&out.file_path], |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, i64>(1)?,
-                                r.get::<_, Vec<u8>>(2)?,
-                                r.get::<_, i64>(3)?.max(0) as u64,
-                                r.get::<_, String>(4)?,
-                            ))
-                        })
-                        .optional()
-                        .map_err(|e| e.to_string())?;
-
-                    if out.is_incremental {
-                        let matches_baseline = match (&live_row, &out.expected_prev) {
-                            (
-                                Some((cur_mtime, cur_size, cur_hash, cur_off, cur_tz)),
-                                Some((exp_mtime, exp_size, exp_hash, exp_off)),
-                            ) => {
-                                cur_mtime == exp_mtime
-                                    && cur_size == exp_size
-                                    && cur_hash == exp_hash
-                                    && cur_off == exp_off
-                                    && cur_tz == &zone
-                            }
-                            _ => false,
-                        };
-                        if !matches_baseline {
-                            conflicts.push(out.file_path);
-                            continue;
-                        }
-                    } else if !round_force_full {
-                        let live_tuple = live_row
-                            .as_ref()
-                            .map(|(m, s, h, o, _)| (m.clone(), *s, h.clone(), *o));
-                        if live_tuple != out.expected_prev {
-                            // Another process committed while we parsed.
-                            let already_current = live_row.as_ref().is_some_and(
-                                |(cur_m, cur_s, _, cur_off, cur_tz)| {
-                                    !cur_m.is_empty()
-                                        && cur_m == &out.mtime_ns
-                                        && *cur_s == out.file_size
-                                        && *cur_off >= out.byte_offset
-                                        && cur_tz == &zone
-                                },
-                            );
-                            if !already_current {
-                                conflicts.push(out.file_path);
-                            }
-                            continue;
-                        }
+                    let live_row = check_cur.query_row([&out.file_path], read_claude_checkpoint)
+                        .optional().map_err(|e| e.to_string())?;
+                    // force_full bypasses incremental parsing, never the write precondition.
+                    if live_row != out.expected_prev {
+                        conflicts.push(out.file_path);
+                        continue;
                     }
 
                     // If file was actively changing mid-read, store empty mtime_ns so next read catches final bytes
@@ -3201,7 +3179,6 @@ pub fn sync_claude_files_at(
         }
 
         // Re-read freshly committed checkpoints and re-parse only conflicted files.
-        round_force_full = false;
         let fresh_prev = load_cached_claude_rows_for_keys(db, &conflict_paths).unwrap_or_default();
         let mut next_inputs = Vec::new();
         for key in conflict_paths {
@@ -5742,6 +5719,62 @@ mod tests {
     }
 
     #[test]
+    fn slow_full_scan_cannot_replace_or_delete_a_newer_checkpoint() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+        let tmp = tempdir().unwrap();
+        let db_path = tmp.path().join("cas.db");
+        let db = Database::open(&db_path).unwrap();
+        let logs = tmp.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let updated = logs.join("updated.jsonl");
+        let missing = logs.join("missing.jsonl");
+        let first = make_claude_line("2026-12-29", "demo", "one", 1, 10, 0);
+        let both = first.clone() + &make_claude_line("2026-12-29", "demo", "two", 1, 40, 0);
+        for file in [&updated, &missing] {
+            fs::write(file, &both).unwrap();
+        }
+        sync_claude_files_at(&db, &logs, true).unwrap();
+        let other = Connection::open(db_path).unwrap();
+        other.execute_batch(
+            "CREATE TEMP TABLE newer AS SELECT * FROM telemetry_claude_files;
+             CREATE TEMP TABLE daily AS SELECT * FROM telemetry_claude_daily;"
+        ).unwrap();
+        for file in [&updated, &missing] {
+            fs::write(file, &first).unwrap();
+        }
+        sync_claude_files_at(&db, &logs, true).unwrap();
+        fs::rename(missing, tmp.path().join("moved.jsonl")).unwrap();
+
+        // Publish both newer rows on a separate connection after parsing, just before
+        // the slow writer acquires BEGIN IMMEDIATE. No timing or scheduler assumptions.
+        db.with_conn(|conn| {
+            let mut pending = true;
+            conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+                if pending && matches!(ctx.action, AuthAction::Transaction { operation: TransactionOperation::Begin }) {
+                    pending = false;
+                    fs::write(&updated, &both).unwrap();
+                    other.execute_batch(
+                        "BEGIN IMMEDIATE;
+                         INSERT OR REPLACE INTO telemetry_claude_files SELECT * FROM newer;
+                         INSERT OR REPLACE INTO telemetry_claude_daily SELECT * FROM daily;
+                         COMMIT;"
+                    ).unwrap();
+                }
+                Authorization::Allow
+            }));
+            Ok(())
+        }).unwrap();
+        sync_claude_files_at(&db, &logs, true).unwrap();
+        let totals: (i64, i64, i64) = db.with_read_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(DISTINCT file_path), SUM(messages), SUM(output_tokens) FROM telemetry_claude_daily",
+                [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ).map_err(|e| e.to_string())
+        }).unwrap();
+        assert_eq!(totals, (2, 4, 100));
+    }
+
+    #[test]
     fn claude_persistent_checkpoint_handles_streaming_dedup_and_truncation() {
         let temp = tempdir().unwrap();
         let db = Database::open(&temp.path().join("db.sqlite")).unwrap();
@@ -6306,6 +6339,11 @@ fn claude_sync_detects_same_length_in_place_rewrite_boundary_mutation_and_partia
     assert_eq!(sum_output(&db), (2, 65));
 
     std::thread::sleep(Duration::from_millis(30));
+    fs::write(&jsonl, format!("{combined}{}", line3.trim_end())).unwrap();
+    for force in [false, false, true] {
+        sync_claude_files_at(&db, &logs, force).unwrap();
+        assert_eq!(sum_output(&db), (3, 100));
+    }
     fs::write(&jsonl, format!("{combined}{line3}")).unwrap();
     sync_claude_files_at(&db, &logs, false).unwrap();
     assert_eq!(sum_output(&db), (3, 100));
@@ -6379,7 +6417,7 @@ fn claude_sync_cross_process_cas_prevents_duplicate_delta_accumulation() {
         .remove(&key)
         .unwrap();
     assert_ne!(
-        Some((live.mtime_ns, live.file_size, live.head_hash, live.byte_offset)),
+        Some((live.mtime_ns, live.file_size, live.head_hash, live.byte_offset, live.timezone_key)),
         stale_out.expected_prev,
         "CAS baseline must detect that another process already advanced the checkpoint"
     );
@@ -6397,6 +6435,21 @@ fn claude_sync_cross_process_cas_prevents_duplicate_delta_accumulation() {
         })
         .unwrap();
     assert_eq!((msgs, out_tok), (2, 50));
+}
+
+#[test]
+fn orca_worktree_refresh_distinguishes_invalid_payload_from_empty_snapshot() {
+    use crate::orca::cli::parse_command_envelope;
+    let args = ["worktree".into(), "ps".into(), "--json".into()];
+    for raw in [
+        r#"{"ok":true,"result":{}}"#,
+        r#"{"ok":true,"result":{"worktrees":null}}"#,
+        r#"{"ok":true,"result":{"worktrees":{}}}"#,
+    ] {
+        assert!(parse_command_envelope(&args, raw).is_err());
+    }
+    assert!(parse_command_envelope(&args, r#"{"ok":true,"result":{"worktrees":[]}}"#).is_ok());
+    assert!(parse_command_envelope(&["repo".into(), "list".into()], r#"{"ok":true,"result":{}}"#).is_ok());
 }
 
 #[test]

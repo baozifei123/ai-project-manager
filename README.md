@@ -64,7 +64,7 @@ aipm doctor --clean-legacy-mcp --dry-run --json
 ### 6. 无头命令行（`aipm`）
 - 与桌面端共享 `ai_project_manager_lib` 与同一 WAL SQLite 数据库，NSIS 安装包会自动将 `aipm.exe` 部署至 `%USERPROFILE%\.local\bin` 并加入用户 `PATH`。
 - 覆盖 19 个模块：`project`、`todo`、`log`、`stats`（`tokens / rank / telemetry / showcase`）、`search`、`ai`、`doctor`、`cli`、`archive`、`fav`、`backup`、`report`、`digest`、`batch`、`sync`、`restore`、`stealth`、`t3`、`orca`，统一提供 `--json` 结构化输出。
-- **写入与预演约定**：所有可写命令（如 `project scan`、`archive`、`batch run`、`backup import/restore-snapshot`、`sync`、`orca sync`、`orca cleanup run`、`t3 worktrees clean` 等）均支持 `--dry-run` 预演（`project scan` 不带 `--dry-run` 会写入纳管数据库）。全面替代已下线的旧版 `ai-pm-mcp`。
+- **写入与预演**。`project scan`、`project remove`、`archive`、`batch run`、`backup import`、`backup restore-snapshot`、`sync`、`orca sync`、`orca cleanup run`、`t3 worktrees clean` 支持 `--dry-run`。直接执行 `project scan` 会写入纳管数据库。`project add` 和 `backup export` 不支持预演，即使加上 `--dry-run` 也会分别写入数据库和目标文件。其他命令请先查看对应模块的 `--help`。
 
 ## 隐私与安全边界
 

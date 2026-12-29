@@ -83,6 +83,54 @@ mod win_job {
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
+    // std::process::Child does not expose the primary thread on stable Rust.
+    // A newly created suspended shell must have exactly one thread, still owned by it.
+    pub fn resume_shell(pid: u32) -> Result<(), String> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::{
+            Foundation::INVALID_HANDLE_VALUE,
+            System::{
+                Diagnostics::ToolHelp::{
+                    CreateToolhelp32Snapshot, Thread32First, Thread32Next, THREADENTRY32,
+                    TH32CS_SNAPTHREAD,
+                },
+                Threading::{
+                    GetProcessIdOfThread, OpenThread, ResumeThread, THREAD_QUERY_LIMITED_INFORMATION,
+                    THREAD_SUSPEND_RESUME,
+                },
+            },
+        };
+        unsafe {
+            let raw = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if raw == INVALID_HANDLE_VALUE {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            let snapshot = OwnedHandle::from_raw_handle(raw);
+            let mut entry = THREADENTRY32 {
+                dwSize: size_of::<THREADENTRY32>() as u32,
+                ..Default::default()
+            };
+            let mut thread_id = None;
+            let mut more = Thread32First(snapshot.as_raw_handle(), &mut entry);
+            while more != 0 {
+                if entry.th32OwnerProcessID == pid && thread_id.replace(entry.th32ThreadID).is_some() {
+                    return Err("挂起的命令存在多个线程，无法确认主线程".into());
+                }
+                more = Thread32Next(snapshot.as_raw_handle(), &mut entry);
+            }
+            let id = thread_id.ok_or("找不到挂起的命令主线程")?;
+            let raw = OpenThread(THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION, 0, id);
+            if raw.is_null() {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            let thread = OwnedHandle::from_raw_handle(raw);
+            if GetProcessIdOfThread(thread.as_raw_handle()) != pid || ResumeThread(thread.as_raw_handle()) != 1 {
+                return Err("无法安全恢复命令主线程".into());
+            }
+        }
+        Ok(())
+    }
+
     pub struct SubtreeJob {
         handle: *mut c_void,
         assigned: bool,
@@ -227,7 +275,8 @@ fn run_single_shell_command(cwd: &Path, command: &str, timeout: Duration) -> (bo
     #[cfg(windows)]
     let mut cmd = {
         let mut c = Command::new("cmd");
-        c.args(["/C", command]).creation_flags(CREATE_NO_WINDOW);
+        use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+        c.args(["/C", command]).creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
         c
     };
     #[cfg(not(windows))]
@@ -256,7 +305,18 @@ fn run_single_shell_command(cwd: &Path, command: &str, timeout: Duration) -> (bo
     };
 
     #[cfg(windows)]
-    let job = win_job::SubtreeJob::attach(child.as_raw_handle());
+    let job = match win_job::SubtreeJob::attach(child.as_raw_handle())
+        .ok_or_else(|| "无法将命令加入 Windows 作业对象".to_string())
+        .and_then(|job| win_job::resume_shell(child.id()).map(|()| job))
+    {
+        Ok(job) => job,
+        Err(reason) => {
+            // Never run a command without containment, even when the parent disallows nested jobs.
+            let _ = child.kill();
+            let _ = child.wait();
+            return (false, None, start.elapsed().as_millis() as u64, String::new(), reason);
+        }
+    };
 
     let stdout_rx = child.stdout.take().map(spawn_bounded_pipe_reader);
     let stderr_rx = child.stderr.take().map(spawn_bounded_pipe_reader);
@@ -269,16 +329,7 @@ fn run_single_shell_command(cwd: &Path, command: &str, timeout: Duration) -> (bo
                 if start.elapsed() >= timeout {
                     timed_out = true;
                     #[cfg(windows)]
-                    {
-                        if let Some(ref j) = job {
-                            j.terminate_subtree();
-                        } else {
-                            let _ = Command::new("taskkill")
-                                .args(["/PID", &child.id().to_string(), "/T", "/F"])
-                                .creation_flags(CREATE_NO_WINDOW)
-                                .output();
-                        }
-                    }
+                    job.terminate_subtree();
                     let _ = child.kill();
                     let wait_deadline = Instant::now() + PIPE_JOIN_TIMEOUT;
                     while Instant::now() < wait_deadline {
@@ -521,23 +572,59 @@ mod tests {
 
     #[test]
     fn batch_command_timeout_kills_descendant_subtree_and_caps_output_memory() {
+        // Run this same test binary as the shell's descendant. This keeps the startup
+        // probe independent of PowerShell cold starts during parallel test runs.
+        #[cfg(windows)]
+        if std::env::current_exe().unwrap().file_name().unwrap() == "aipm-timeout-probe.exe" {
+            fs::write("child.pid", std::process::id().to_string()).unwrap();
+            std::thread::sleep(Duration::from_secs(15));
+            return;
+        }
         let tmp = std::env::temp_dir().join(format!("ai_pm_batch_p110_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&tmp).unwrap();
 
-        // 1. Timeout must terminate descendant subprocesses (e.g. ping.exe) promptly via Windows Job Object
+        // Keep a handle to the descendant so closing the shell's pipes alone cannot pass.
         #[cfg(windows)]
         {
+            use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+            use windows_sys::Win32::{
+                Foundation::WAIT_OBJECT_0,
+                System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+            };
+            let probe = tmp.join("aipm-timeout-probe.exe");
+            let exe = std::env::current_exe().unwrap();
+            // Cargo may supply Common Controls v6 through a sidecar manifest.
+            let manifest = exe.with_extension("exe.manifest");
+            if manifest.is_file() {
+                fs::copy(manifest, probe.with_extension("exe.manifest")).unwrap();
+            }
+            if fs::hard_link(&exe, &probe).is_err() {
+                fs::copy(&exe, &probe).unwrap();
+            }
             let started = Instant::now();
-            let (ok, code, duration_ms, _stdout, stderr) =
-                run_single_shell_command(&tmp, "ping -n 15 127.0.0.1", Duration::from_millis(800));
-            let wall = started.elapsed();
-            assert!(!ok);
-            assert!(code.is_none());
-            assert!(stderr.contains("命令超时"), "expected timeout notice, got: {stderr}");
-            assert!(
-                wall < Duration::from_secs(4) && duration_ms < 4000,
-                "descendant ping.exe must be killed promptly instead of blocking until completion (wall={wall:?}, duration_ms={duration_ms})"
-            );
+            let cwd = tmp.clone();
+            let runner = std::thread::spawn(move || {
+                run_single_shell_command(
+                    &cwd,
+                    r".\aipm-timeout-probe.exe --exact batch_ops::tests::batch_command_timeout_kills_descendant_subtree_and_caps_output_memory",
+                    Duration::from_secs(3),
+                )
+            });
+            let descendant = loop {
+                if let Some(pid) = fs::read_to_string(tmp.join("child.pid")).ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                {
+                    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+                    assert!(!handle.is_null());
+                    break unsafe { OwnedHandle::from_raw_handle(handle) };
+                }
+                assert!(!runner.is_finished(), "descendant failed to start: {:?}", runner.join());
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let (ok, code, duration_ms, _stdout, stderr) = runner.join().unwrap();
+            assert!(!ok && code.is_none() && stderr.contains("命令超时"), "{stderr}");
+            assert_eq!(unsafe { WaitForSingleObject(descendant.as_raw_handle(), 500) }, WAIT_OBJECT_0);
+            assert!(started.elapsed() < Duration::from_secs(6) && duration_ms < 6000);
         }
 
         // 2. Large output (> 32 KiB) must be bounded while streaming and truncated at 8 KiB

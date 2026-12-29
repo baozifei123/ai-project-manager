@@ -302,7 +302,7 @@ pub fn run_orca_json_with_timeout(
     }
 
     let raw_out = exec_cli_capture(&resolved.path, args, timeout_ms)?;
-    let env = parse_orca_envelope(&raw_out)?;
+    let env = parse_command_envelope(args, &raw_out)?;
 
     if !env.ok {
         let code = env.error_code.as_deref().unwrap_or("");
@@ -424,6 +424,21 @@ fn exec_cli_capture(
     }
 
     Ok(stdout)
+}
+
+// An absent collection is a protocol error, never an authoritative empty snapshot.
+pub(crate) fn parse_command_envelope(
+    args: &[String],
+    raw: &str,
+) -> Result<OrcaCliEnvelope, OrcaCliError> {
+    let env = parse_orca_envelope(raw)?;
+    if env.ok
+        && matches!(args, [module, action, ..] if module == "worktree" && action == "ps")
+        && !env.result.get("worktrees").is_some_and(Value::is_array)
+    {
+        return Err(OrcaCliError::InvalidJson("worktree ps 缺少有效的 result.worktrees 数组".into()));
+    }
+    Ok(env)
 }
 
 pub(crate) fn parse_orca_envelope(raw: &str) -> Result<OrcaCliEnvelope, OrcaCliError> {

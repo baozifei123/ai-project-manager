@@ -1796,7 +1796,7 @@ export function UnifiedRadarTab({
                   <button
                     type="button"
                     onClick={() => void refreshAll()}
-                    title="立即刷新四引擎会话"
+                    title="立即刷新五引擎会话"
                     className="hidden items-center gap-1 transition hover:text-[var(--accent)] sm:inline-flex"
                   >
                     <RefreshCw
@@ -2095,7 +2095,7 @@ export function UnifiedRadarTab({
         {search.searching || loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-[var(--text-muted)]">
             <Loader2 className="h-4 w-4 animate-spin" />
-            <span>正在加载四引擎会话…</span>
+            <span>正在加载五引擎会话…</span>
           </div>
         ) : view === "favorites" ? (
           filteredBookmarks.length === 0 ? (
@@ -2279,7 +2279,7 @@ export function UnifiedRadarTab({
                 {query
                   ? "当前标签下没有匹配的会话"
                   : view === "all"
-                  ? "暂无四引擎会话记录"
+                  ? "暂无五引擎会话记录"
                   : view === "attention"
                   ? "当前没有待处理或运行中的会话"
                   : view === "archived"

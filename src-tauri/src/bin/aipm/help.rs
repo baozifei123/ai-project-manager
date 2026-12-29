@@ -131,7 +131,7 @@ pub fn module_help(module: &str) -> &'static str {
     AGY 幽灵加载与回收舱状态（加 --refresh 重新扫描跨引擎历史会话日志）。"#
         }
         "doctor" => {
-            r#"aipm doctor - 全局环境与四引擎健康体检
+            r#"aipm doctor - 全局环境与五引擎健康体检
 
 用法:
   aipm doctor [--json]
@@ -142,7 +142,7 @@ pub fn module_help(module: &str) -> &'static str {
   aipm doctor --rebuild-telemetry [--dry-run] [--json]
 
 说明:
-  - 默认只读体检数据库状态、扫描根目录、四引擎 CLI 可用性与信任覆盖率、
+  - 默认只读体检数据库状态、扫描根目录、五引擎 CLI 可用性与信任覆盖率、
     项目伴生 CLI 陈旧/缺失计数、ULTE 本地遥测索引健康度，以及旧版 ai-project-manager MCP 残留状态。
   - --clean-legacy-mcp：从 ~/.claude.json、~/.gemini/config/mcp_config.json、
     ~/.codex/config.toml 和 T3 环境（需在线，通过 RPC）移除旧版 ai-project-manager MCP 条目
@@ -333,6 +333,21 @@ mod contract_tests {
         "aipm archive",
         "aipm digest",
     ];
+
+    #[test]
+    fn preview_limits_and_five_engine_labels_are_documented() {
+        let readme = include_str!("../../../../README.md");
+        assert!(readme.contains("`project add` 和 `backup export` 不支持预演"));
+        assert!(!readme.contains("所有可写命令"));
+        for text in [
+            module_help("doctor"),
+            include_str!("../../../../src/components/UnifiedRadarTab.tsx"),
+            include_str!("../../../../src/components/SettingsPage.tsx"),
+        ] {
+            assert!(text.contains("五引擎"));
+            assert!(!text.contains("四引擎"));
+        }
+    }
 
     #[test]
     fn cli_dispatch_and_help_are_in_sync() {
