@@ -21,10 +21,13 @@ import { applyDocumentTheme } from "../lib/themeSync";
 import {
   ballTransitionNotice,
   classifyFloatingBallSession,
+  collectFloatingBallUrgentKeys,
   countFloatingBallEngines,
+  floatingBallCompactStatusTag,
   floatingBallEngineLabel,
   floatingBallEngines,
   floatingBallEngineTag,
+  hasNewFloatingBallUrgentAlert,
   orcaBallStatus,
   extractSessionProjectLabel,
   floatingBallRowPresentation,
@@ -34,6 +37,8 @@ import {
   reconcileFloatingBallSessions,
   resolveFloatingBallCollapsedTone,
   resolveFloatingBallThemeTarget,
+  resolveOrcaWorktreeReadSelector,
+  shouldAutoExpandFloatingBall,
   sortFloatingBallSessions,
 } from "../lib/floatingBallUtils";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -159,26 +164,9 @@ export function FloatingBallPage() {
     meta?: string;
     error?: string;
   } | null>(null);
-  const [focusNotice, setFocusNotice] = useState<string | null>(null);
-  const focusNoticeTimerRef = useRef<number | null>(null);
-  const showFocusNotice = (msg: string) => {
-    setFocusNotice(msg);
-    if (focusNoticeTimerRef.current !== null) {
-      window.clearTimeout(focusNoticeTimerRef.current);
-    }
-    focusNoticeTimerRef.current = window.setTimeout(() => {
-      focusNoticeTimerRef.current = null;
-      setFocusNotice(null);
-    }, 4500);
-  };
-  useEffect(() => {
-    return () => {
-      if (focusNoticeTimerRef.current !== null) {
-        window.clearTimeout(focusNoticeTimerRef.current);
-      }
-    };
-  }, []);
-  const prevUrgentSigRef = useRef<string>("");
+  const focusingKeyRef = useRef<string | null>(null);
+  const orcaForegroundRef = useRef<boolean>(false);
+  const prevUrgentKeysRef = useRef<Set<string> | null>(null);
   const expandTimerRef = useRef<number | null>(null);
   const [themeSettings, setThemeSettings] = useState<
     Pick<AppSettings, "theme" | "visualPreset" | "uiDensity">
@@ -247,6 +235,13 @@ export function FloatingBallPage() {
       .isMainWindowVisible()
       .then((vis) => {
         if (active) setMainVisible(Boolean(vis));
+      })
+      .catch(() => {});
+    api
+      .isOrcaForeground()
+      .then((fg) => {
+        if (!active) return;
+        orcaForegroundRef.current = Boolean(fg);
       })
       .catch(() => {});
     api
@@ -327,6 +322,7 @@ export function FloatingBallPage() {
     let unMax: (() => void) | null = null;
     let unShowT3: (() => void) | null = null;
     let unShowOrca: (() => void) | null = null;
+    let unOrcaFg: (() => void) | null = null;
     let unSettings: (() => void) | null = null;
     listen<boolean>("main-window-visibility", (ev) => {
       setMainVisible(Boolean(ev.payload));
@@ -400,6 +396,14 @@ export function FloatingBallPage() {
         else unShowOrca = fn;
       })
       .catch(() => {});
+    listen<boolean>("orca-foreground-changed", (ev) => {
+      orcaForegroundRef.current = Boolean(ev.payload);
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unOrcaFg = fn;
+      })
+      .catch(() => {});
     listen("settings-changed", () => void reloadSettings())
       .then((fn) => {
         if (!active) fn();
@@ -417,6 +421,7 @@ export function FloatingBallPage() {
       if (unMax) unMax();
       if (unShowT3) unShowT3();
       if (unShowOrca) unShowOrca();
+      if (unOrcaFg) unOrcaFg();
       if (unSettings) unSettings();
     };
   }, []);
@@ -455,8 +460,10 @@ export function FloatingBallPage() {
           const { t3: t3Snap, orca: orcaSnap } = snapshot;
           const claudeVisible = claudeEnabled ? snapshot.claude : [];
           const agyList = agyEnabled ? snapshot.agy : [];
-          const t3Sessions = t3Enabled ? (t3Snap?.sessions ?? []) : [];
-          const orcaSessions = (orcaEnabled ? (orcaSnap?.sessions ?? []) : []).map(o => ({
+          const t3Online = t3Enabled && Boolean(t3Snap?.serverOnline);
+          const orcaOnline = orcaEnabled && Boolean(orcaSnap?.online);
+          const t3Sessions = t3Online ? (t3Snap?.sessions ?? []) : [];
+          const orcaSessions = (orcaOnline ? (orcaSnap?.sessions ?? []) : []).map(o => ({
             ...orcaBallStatus(o),
             id: o.orcaSessionId,
             markReadId: `orca:${o.orcaSessionId}`,
@@ -495,10 +502,10 @@ export function FloatingBallPage() {
           const agyWorkingCount = agyList.filter(
             (s) => s.isLive && s.state === "working"
           ).length;
-          const t3LiveCount = t3Enabled ? (t3Snap?.liveCount ?? 0) : 0;
-          const t3WorkingCount = t3Enabled ? (t3Snap?.workingCount ?? 0) : 0;
-          const orcaLiveCount = orcaEnabled ? (orcaSnap?.liveCount ?? 0) : 0;
-          const orcaWorkingCount = orcaEnabled ? (orcaSnap?.workingCount ?? 0) : 0;
+          const t3LiveCount = t3Online ? (t3Snap?.liveCount ?? 0) : 0;
+          const t3WorkingCount = t3Online ? (t3Snap?.workingCount ?? 0) : 0;
+          const orcaLiveCount = orcaOnline ? (orcaSnap?.liveCount ?? 0) : 0;
+          const orcaWorkingCount = orcaOnline ? (orcaSnap?.workingCount ?? 0) : 0;
 
           setLiveCount(claudeLive + agyLiveCount + t3LiveCount + orcaLiveCount + codexWorking);
           setWorkingCount(claudeWorking + agyWorkingCount + t3WorkingCount + orcaWorkingCount + codexWorking);
@@ -654,7 +661,7 @@ export function FloatingBallPage() {
             if (s.state === "completed" || s.state === "interrupted" || s.state === "failed") {
               anyJustDone = true;
             }
-            if (notifyOn) {
+            if (notifyOn && !(s.engine === "orca" && orcaForegroundRef.current)) {
               const detail =
                 s.state === "blocked"
                   ? "正在等待审批或输入"
@@ -909,22 +916,46 @@ export function FloatingBallPage() {
     api.markAgentSessionsRead(ids).catch(() => {});
   };
 
-  const markAllSessionsReadOptimistic = () => {
+  const syncOrcaWorktreeReadAsync = (target: NotableBallSession) => {
+    const sel = resolveOrcaWorktreeReadSelector(target, notableSessions);
+    if (sel) {
+      api.markOrcaWorktreeRead(sel).catch(() => {});
+    }
+  };
+
+  const clearAllRemindersOptimistic = () => {
     pollReqIdRef.current += 1;
-    const applyReadAll = (list: NotableBallSession[]) =>
+    const stickyDismissIds = new Set<string>();
+    const orcaReadSelectors = new Set<string>();
+    for (const s of [...notableSessions, ...displayedSessions]) {
+      if (s.isStickyIssue) {
+        stickyDismissIds.add(`${s.engine}-dismiss:${s.id}`);
+      }
+      if (s.engine === "orca" && s.isUnread) {
+        const sel = resolveOrcaWorktreeReadSelector(s, []);
+        if (sel) orcaReadSelectors.add(sel);
+      }
+    }
+    const keepLiveOnly = (list: NotableBallSession[]) =>
       list
-        .map((s) => ({ ...s, isUnread: false, markedUnreadAt: null }))
+        .map((s) => ({ ...s, isUnread: false, markedUnreadAt: null, isStickyIssue: false }))
         .filter(
           (s) =>
-            Boolean(s.isStickyIssue) ||
-            (s.isLive &&
-              (s.state === "working" ||
-                s.state === "waiting" ||
-                s.state === "blocked"))
+            s.isLive &&
+            (s.state === "working" ||
+              s.state === "waiting" ||
+              s.state === "blocked")
         );
-    setNotableSessions(applyReadAll);
-    setDisplayedSessions(applyReadAll);
-    api.markAllAgentSessionsRead().catch(() => {});
+    setNotableSessions(keepLiveOnly);
+    setDisplayedSessions(keepLiveOnly);
+    const ops: Promise<unknown>[] = [api.markAllAgentSessionsRead()];
+    if (stickyDismissIds.size > 0) {
+      ops.push(api.markAgentSessionsRead([...stickyDismissIds]));
+    }
+    for (const sel of orcaReadSelectors) {
+      ops.push(api.markOrcaWorktreeRead(sel).catch(() => false));
+    }
+    void Promise.all(ops).catch(() => {});
   };
 
   const dismissStickyIssueOptimistic = (s: NotableBallSession) => {
@@ -963,14 +994,18 @@ export function FloatingBallPage() {
   const needsReplyCount = sortedNotable.filter(
     (a) => classifyFloatingBallSession(a, clockNowMs) === "needs_reply"
   ).length;
-  const pendingDecisionCount = sortedNotable.filter(
-    (a) => classifyFloatingBallSession(a, clockNowMs) === "pending_decision"
-  ).length;
   const waitingCount = sortedNotable.filter(
     (a) => classifyFloatingBallSession(a, clockNowMs) === "waiting"
   ).length;
   const unreadDoneCount = sortedNotable.filter((a) => Boolean(a.isUnread)).length;
-  const displayedUnreadDoneCount = displayedSessions.filter((a) => Boolean(a.isUnread)).length;
+  const displayedClearableCount = displayedSessions.filter(
+    (s) =>
+      !(
+        s.isLive &&
+        (s.state === "working" || s.state === "waiting" || s.state === "blocked")
+      )
+  ).length;
+  const hasDisplayedStickyReminder = displayedSessions.some((s) => Boolean(s.isStickyIssue));
   const actionableSessions = displayedSessions.filter((a) => {
     const k = classifyFloatingBallSession(a, clockNowMs);
     return k !== "working" && k !== "waiting";
@@ -994,29 +1029,20 @@ export function FloatingBallPage() {
     }
   }, [attentionFilterOnly, actionableSessions.length]);
 
-  // Auto-unsnooze when a brand-new urgent alert arrives (blocked / error / ready / unread)
-  const urgentSig = `${blockedCount}:${errorCount}:${rateLimitReadyCount}:${needsReplyCount}:${unreadDoneCount}`;
+  // Auto-unsnooze ONLY when a genuinely new urgent alert arrives or escalates;
+  // decreasing counts or resolved items never pop a manually snoozed dock back open.
+  const urgentKeys = collectFloatingBallUrgentKeys(sortedNotable, clockNowMs);
+  const urgentKeysSig = [...urgentKeys].sort().join("|");
   useEffect(() => {
+    const nextSet = new Set(urgentKeysSig ? urgentKeysSig.split("|") : []);
     if (
-      prevUrgentSigRef.current &&
-      prevUrgentSigRef.current !== urgentSig &&
-      (blockedCount > 0 ||
-        errorCount > 0 ||
-        rateLimitReadyCount > 0 ||
-        needsReplyCount > 0 ||
-        unreadDoneCount > 0)
+      prevUrgentKeysRef.current !== null &&
+      hasNewFloatingBallUrgentAlert(prevUrgentKeysRef.current, nextSet)
     ) {
       setSnoozedCollapsed(false);
     }
-    prevUrgentSigRef.current = urgentSig;
-  }, [
-    urgentSig,
-    blockedCount,
-    errorCount,
-    rateLimitReadyCount,
-    needsReplyCount,
-    unreadDoneCount,
-  ]);
+    prevUrgentKeysRef.current = nextSet;
+  }, [urgentKeysSig]);
 
   // Clear inline preview if that session disappeared or dock collapsed
   useEffect(() => {
@@ -1038,14 +1064,15 @@ export function FloatingBallPage() {
     }
   }, [listExpanded, canToggleExpand, displayMode, hovered]);
 
-  const shouldStayExpanded =
-    !snoozedCollapsed &&
-    (displayMode === "always" ||
-      (displayMode === "active" && notableSessions.length > 0));
+  const shouldStayExpanded = shouldAutoExpandFloatingBall({
+    displayMode,
+    snoozedCollapsed,
+    notableSessions,
+  });
   const expanded =
     shouldStayExpanded || hovered || dragging || inlinePreviewKey !== null;
 
-  const hasFooterBar = canToggleExpand || displayedUnreadDoneCount >= 2;
+  const hasFooterBar = canToggleExpand || displayedClearableCount >= 2;
 
   // Keep native floating window size synchronized with expanded state, row density & inline preview
   useEffect(() => {
@@ -1054,9 +1081,7 @@ export function FloatingBallPage() {
       expanded && visibleSessions.length > 0
         ? Math.min(visibleSessions.length, 10) + (hasFooterBar ? 1 : 0)
         : 0;
-    const extraHeightPx =
-      (expanded && inlinePreviewKey ? 118 : 0) +
-      (expanded && focusNotice ? 28 : 0);
+    const extraHeightPx = expanded && inlinePreviewKey ? 118 : 0;
     api
       .setFloatingBallExpanded(expanded, rows, extraHeightPx)
       .then((e) => setEdge(toDockEdge(e)))
@@ -1068,7 +1093,6 @@ export function FloatingBallPage() {
     dragging,
     twoLineMode,
     inlinePreviewKey,
-    focusNotice,
   ]);
 
   const clearExpandTimer = () => {
@@ -1566,8 +1590,6 @@ export function FloatingBallPage() {
                     <span className="text-cyan-600 dark:text-cyan-300/90">
                       {waitingCount} 等待中
                     </span>
-                  ) : pendingDecisionCount > 0 ? (
-                    <span>{pendingDecisionCount} 待拍板</span>
                   ) : (
                     <span>{sortedNotable.length} 活跃</span>
                   )}
@@ -1619,25 +1641,6 @@ export function FloatingBallPage() {
             </div>
           </div>
 
-          {focusNotice && (
-            <div
-              data-testid="floating-ball-focus-notice"
-              className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-1 text-[10px] leading-tight text-amber-600 dark:text-amber-200/90"
-            >
-              <span className="min-w-0 truncate" title={focusNotice}>
-                {focusNotice}
-              </span>
-              <button
-                type="button"
-                onClick={() => setFocusNotice(null)}
-                aria-label="关闭提示"
-                className="shrink-0 opacity-70 hover:opacity-100"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          )}
-
           {visibleSessions.length > 0 && (
             <div className="mt-1.5 flex min-h-0 flex-1 flex-col border-t border-[var(--fb-divider)] pt-1.5">
               <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto [scrollbar-width:thin]">
@@ -1658,13 +1661,11 @@ export function FloatingBallPage() {
                       ? rowUi.kind === "blocked"
                         ? "等待确认或输入 · 点击切回 Orca 会话窗口"
                         : rowUi.kind === "failed"
-                        ? "执行出错常驻提醒 · 重新运行或点 × 前一直保留"
+                        ? "该会话执行出错 · 点击切回 Orca 查看（自动消红点）"
                         : rowUi.kind === "interrupted"
                         ? "该会话已中断 · 点击切回 Orca 查看（自动消红点）"
                         : rowUi.kind === "needs_reply"
-                        ? "该会话已结束并等待你的决策/回复 · 点进去看一眼后会转为柔和「待拍板」继续保留"
-                        : rowUi.kind === "pending_decision"
-                        ? "你已查看过此提问，暂未回复 · 发出新消息或点右侧 ✓ 即可清除"
+                        ? "该会话已结束并等待你的回复 · 点击切回 Orca 查看（自动消红点）"
                         : rowUi.kind === "working"
                         ? elapsed
                           ? `运行中（已耗时 ${elapsed}）· 点击切回 Orca 会话窗口`
@@ -1678,13 +1679,11 @@ export function FloatingBallPage() {
                         : rowUi.kind === "rate_limited"
                         ? `额度受限常驻提醒${resetInfo ? `（预计 ${resetInfo.clockText} 恢复）` : ""} · 解决或手动点 × 前一直保留${s.failureMessage ? `\n原因：${s.failureMessage}` : ""}`
                         : rowUi.kind === "failed"
-                        ? `执行出错常驻提醒 · 重新运行或点 × 前一直保留${s.failureMessage ? `\n原因：${s.failureMessage}` : ""}`
+                        ? `该会话执行出错 · 点击直达 T3 Code 查看（自动消红点）${s.failureMessage ? `\n原因：${s.failureMessage}` : ""}`
                         : rowUi.kind === "interrupted"
                         ? "该会话已中断 · 点击直达 T3 Code 查看（自动消红点）"
                         : rowUi.kind === "needs_reply"
-                        ? "该会话已结束并等待你的决策/回复 · 点进去看一眼后会转为柔和「待拍板」继续保留"
-                        : rowUi.kind === "pending_decision"
-                        ? "你已查看过此提问，暂未回复 · 发出新消息 / 归档或点右侧完成按钮即可清除"
+                        ? "该会话已结束并等待你的回复 · 点击直达 T3 Code 查看（自动消红点）"
                         : rowUi.kind === "waiting"
                         ? elapsed
                           ? `等待后台任务完成（已等待 ${elapsed}）· 完成后自动唤醒，点击可切到 T3 Code`
@@ -1702,6 +1701,7 @@ export function FloatingBallPage() {
                       ? `Bot · ${s.orcaBotName}`
                       : extractSessionProjectLabel(s.cwd);
                   const sublabel = floatingBallStatusSublabel(s, clockNowMs);
+                  const compactStatus = floatingBallCompactStatusTag(s, clockNowMs);
                   const engineLabel = floatingBallEngineLabel(s.engine, s.orcaSubAgent ?? s.t3Provider);
                   const ctxAlert =
                     s.engine === "t3" &&
@@ -1749,6 +1749,12 @@ export function FloatingBallPage() {
                   const isPreviewOpen = inlinePreviewKey === rowKey;
                   const openSessionDirect = () => {
                     if (s.engine === "orca") {
+                      if (focusingKeyRef.current === rowKey) return;
+                      focusingKeyRef.current = rowKey;
+                      if (isUnread) {
+                        markSessionsReadOptimistic([s.markReadId], true);
+                        syncOrcaWorktreeReadAsync(s);
+                      }
                       api.focusOrcaSession({
                         orcaSessionId: s.id,
                         kind: s.orcaKind ?? "chat",
@@ -1758,18 +1764,10 @@ export function FloatingBallPage() {
                         botName: s.orcaBotName ?? null,
                         terminalHandle: s.orcaTerminalHandle ?? null,
                         sessionTitle: s.name || null,
-                      }).then((res) => {
-                        if (res.navigated) {
-                          if (isUnread) markSessionsReadOptimistic([s.markReadId], true);
-                        } else if (res.detail) {
-                          showFocusNotice(res.detail);
-                        } else if (!res.ok) {
-                          showFocusNotice("未能找到运行中的 Orca 窗口");
-                        } else {
-                          showFocusNotice(`未能确认切到「${s.name || s.id}」，请直接在 Orca 标签栏点选`);
+                      }).catch(() => {}).finally(() => {
+                        if (focusingKeyRef.current === rowKey) {
+                          focusingKeyRef.current = null;
                         }
-                      }).catch((err) => {
-                        showFocusNotice(`跳转 Orca 失败：${String(err)}`);
                       });
                       return;
                     }
@@ -1804,6 +1802,7 @@ export function FloatingBallPage() {
                             e.preventDefault();
                             e.stopPropagation();
                             markSessionsReadOptimistic([s.markReadId]);
+                            if (s.engine === "orca") syncOrcaWorktreeReadAsync(s);
                           } : undefined}
                           title={fullTooltip}
                           className={`flex w-full min-w-0 cursor-pointer flex-col px-2 text-left focus:outline-none ${
@@ -1823,24 +1822,25 @@ export function FloatingBallPage() {
                             <span className="min-w-0 flex-1 truncate text-[11.5px] leading-[1.35] font-normal tracking-[0.01em] text-[var(--fb-text)] transition-colors group-hover:text-[var(--fb-text-strong)]">
                               {s.name || s.id}
                             </span>
-                            {/* Compact 1-line: zero status words — only numeric exceptions */}
-                            {!twoLineMode &&
-                              rowUi.kind === "rate_limited" &&
-                              resetInfo && (
-                                <span className="shrink-0 font-mono text-[9.5px] text-fuchsia-500 dark:text-fuchsia-300/90">
-                                  {resetInfo.clockText}
-                                </span>
-                              )}
+                            {/* Compact 1-line: minimal right-aligned status tag (fades under hover actions) */}
                             {!twoLineMode && ctxAlert?.showPill && (
                               <span
                                 data-testid={`floating-ball-ctx-${s.id}`}
-                                className={`shrink-0 rounded px-1 py-0 font-mono text-[9px] ${
+                                className={`shrink-0 rounded px-1 py-0 font-mono text-[9px] transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0 ${
                                   ctxAlert.status === "active_critical"
                                     ? "bg-rose-500/18 text-rose-500 dark:text-rose-300"
                                     : "bg-amber-500/16 text-amber-600 dark:text-amber-300"
                                 }`}
                               >
                                 {ctxAlert.sz}
+                              </span>
+                            )}
+                            {!twoLineMode && (
+                              <span
+                                data-testid={`floating-ball-status-${s.id}`}
+                                className={`shrink-0 text-[9.5px] leading-none font-normal transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0 ${compactStatus.toneClass}`}
+                              >
+                                {compactStatus.label}
                               </span>
                             )}
                           </div>
@@ -1886,7 +1886,7 @@ export function FloatingBallPage() {
 
                         {/* Hover-Only Action Overlay (blends seamlessly into smoked glass) */}
                         <div className="pointer-events-none absolute inset-y-0.5 right-0.5 flex items-center gap-0.5 rounded-md bg-[var(--fb-overlay-bg)] pr-0.5 pl-1.5 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
-                          {!["working", "waiting", "running", "in_progress"].includes(s.state) && !(s.isLive && s.state === "blocked") && (
+                          {s.engine !== "orca" && !["working", "waiting", "running", "in_progress"].includes(s.state) && !(s.isLive && s.state === "blocked") && (
                             <button type="button" disabled={archiving}
                               className="rounded px-1 text-[10px] text-[var(--fb-text-muted)] hover:text-[var(--accent)] disabled:opacity-50"
                               onClick={(e) => { e.stopPropagation(); void archiveSession(s); }}>
@@ -1914,7 +1914,7 @@ export function FloatingBallPage() {
                           >
                             <Eye className="h-3 w-3" />
                           </button>
-                          {!(s.isLive && (s.state === "working" || s.state === "waiting" || s.state === "blocked")) && (
+                          {s.engine !== "orca" && !(s.isLive && (s.state === "working" || s.state === "waiting" || s.state === "blocked")) && (
                             <button
                               type="button"
                               data-testid={`floating-ball-closeout-${s.id}`}
@@ -1945,24 +1945,9 @@ export function FloatingBallPage() {
                               <FileCheck2 className="h-3 w-3" />
                             </button>
                           )}
-                          {isSticky && rowUi.kind === "pending_decision" ? (
-                            <button
-                              type="button"
-                              data-testid={`floating-ball-dismiss-${s.id}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                dismissStickyIssueOptimistic(s);
-                              }}
-                              title="标记已处理（移出待拍板，不再提醒）"
-                              aria-label="标记已处理"
-                              className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--fb-text-muted)] transition hover:text-emerald-500 dark:hover:text-emerald-300 focus:outline-none"
-                            >
-                              <Check className="h-3 w-3" />
-                            </button>
-                          ) : isSticky &&
+                          {isSticky &&
                             (rowUi.kind === "rate_limited" ||
-                              rowUi.kind === "rate_limit_ready" ||
-                              rowUi.kind === "failed") ? (
+                              rowUi.kind === "rate_limit_ready") ? (
                             <button
                               type="button"
                               data-testid={`floating-ball-dismiss-${s.id}`}
@@ -1970,8 +1955,8 @@ export function FloatingBallPage() {
                                 e.stopPropagation();
                                 dismissStickyIssueOptimistic(s);
                               }}
-                              title="忽略此受限/出错常驻提醒"
-                              aria-label="忽略异常提醒"
+                              title="忽略此受限常驻提醒"
+                              aria-label="忽略受限提醒"
                               className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--fb-text-muted)] transition hover:text-rose-500 dark:hover:text-rose-300 focus:outline-none"
                             >
                               <X className="h-3 w-3" />
@@ -1982,17 +1967,10 @@ export function FloatingBallPage() {
                               data-testid={`floating-ball-mark-read-${s.id}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                if (s.isStickyIssue && s.needsReply) {
-                                  dismissStickyIssueOptimistic(s);
-                                } else {
-                                  markSessionsReadOptimistic([s.markReadId]);
-                                }
+                                markSessionsReadOptimistic([s.markReadId]);
+                                if (s.engine === "orca") syncOrcaWorktreeReadAsync(s);
                               }}
-                              title={
-                                s.isStickyIssue && s.needsReply
-                                  ? "标记已处理（移出待回复）"
-                                  : "标记已读（清除红点）"
-                              }
+                              title="标记已读（清除红点）"
                               aria-label="标记已读"
                               className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--fb-text-muted)] transition hover:text-emerald-500 dark:hover:text-emerald-300 focus:outline-none"
                             >
@@ -2102,20 +2080,20 @@ export function FloatingBallPage() {
                       )}
                     </button>
                   )}
-                  {displayedUnreadDoneCount >= 2 && (
+                  {displayedClearableCount >= 2 && (
                     <button
                       type="button"
                       data-testid="floating-ball-mark-all-read"
                       onClick={() => {
-                        markAllSessionsReadOptimistic();
+                        clearAllRemindersOptimistic();
                       }}
-                      title="清除全部未读红点"
+                      title="一次清除全部非运行提醒（未读 / 出错 / 待回复 / 受限）"
                       className={`inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1 text-[10px] font-normal text-rose-500 transition hover:bg-rose-500/12 dark:text-rose-300/90 focus:outline-none ${
                         canToggleExpand ? "" : "flex-1"
                       }`}
                     >
                       <CheckCheck className="h-3 w-3" />
-                      全标已读
+                      {hasDisplayedStickyReminder ? "清空提醒" : "全标已读"}
                     </button>
                   )}
                 </div>

@@ -1,5 +1,13 @@
 //! One hidden top-level window receives broadcast display messages. Hook
 //! callbacks only enqueue work; never inspect SQLite inside a WinEvent callback.
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static ORCA_FOREGROUND: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_orca_foreground() -> bool {
+    ORCA_FOREGROUND.load(Ordering::Acquire)
+}
+
 #[cfg(windows)]
 pub(crate) use pump::{start, wake};
 
@@ -111,7 +119,11 @@ mod pump {
             };
             if is_orca != was_orca {
                 was_orca = is_orca;
-                let _ = app.emit("orca-window-activity", ());
+                super::ORCA_FOREGROUND.store(is_orca, Ordering::Release);
+                let _ = app.emit("orca-foreground-changed", is_orca);
+                if !is_orca {
+                    let _ = app.emit("orca-window-activity", ());
+                }
             }
         }
     }

@@ -496,6 +496,7 @@ pub(crate) enum OrcaFocusPlan {
     WindowOnly { detail: String },
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct OrcaWindowInfo {
     pub window_key: String,
@@ -505,12 +506,14 @@ pub(crate) struct OrcaWindowInfo {
     pub active_workspace_key: Option<String>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct OrcaWindowsSnapshot {
     pub windows: Vec<OrcaWindowInfo>,
     pub owner_by_workspace: std::collections::HashMap<String, String>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OrcaWindowTarget {
     pub window_key: String,
@@ -518,6 +521,7 @@ pub(crate) struct OrcaWindowTarget {
     pub is_already_active_workspace: bool,
 }
 
+#[cfg(test)]
 fn normalize_workspace_key_for_match(raw: &str) -> String {
     let trimmed = raw.trim();
     let bare = trimmed
@@ -534,6 +538,7 @@ fn normalize_workspace_key_for_match(raw: &str) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn workspace_keys_match(
     candidate_key: &str,
     worktree_id: Option<&str>,
@@ -564,6 +569,7 @@ pub(crate) fn workspace_keys_match(
     false
 }
 
+#[cfg(test)]
 pub(crate) fn parse_orca_windows_result(val: &Value) -> OrcaWindowsSnapshot {
     let mut windows = Vec::new();
     if let Some(arr) = val.get("windows").and_then(Value::as_array) {
@@ -620,6 +626,7 @@ pub(crate) fn parse_orca_windows_result(val: &Value) -> OrcaWindowsSnapshot {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_orca_target_window(
     snap: &OrcaWindowsSnapshot,
     worktree_id: Option<&str>,
@@ -666,73 +673,6 @@ pub(crate) fn resolve_orca_target_window(
         window_title: (!fallback.title.is_empty()).then(|| fallback.title.clone()),
         is_already_active_workspace: false,
     })
-}
-
-fn fetch_orca_windows(cli_path_override: Option<&str>) -> Option<OrcaWindowsSnapshot> {
-    let args = vec!["window".into(), "list".into(), "--json".into()];
-    run_orca_read_json(cli_path_override, &args)
-        .ok()
-        .map(|env| parse_orca_windows_result(&env.result))
-}
-
-fn focus_orca_window_by_key(cli_path_override: Option<&str>, window_key: &str) -> bool {
-    let Ok(valid) = validate_cli_token("window_key", window_key) else {
-        return false;
-    };
-    let args = vec!["window".into(), "focus".into(), valid, "--json".into()];
-    run_orca_action_json(cli_path_override, &args).is_ok()
-}
-
-fn resolve_orca_session_title(
-    cli_path_override: Option<&str>,
-    req: &OrcaFocusRequest,
-) -> Option<String> {
-    if let Some(t) = req
-        .session_title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(t.to_string());
-    }
-    let sid = req
-        .orca_session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let addr = format_orca_session_address(sid).ok()?;
-    let args = vec!["agent".into(), "show".into(), addr, "--json".into()];
-    let env = run_orca_read_json(cli_path_override, &args).ok()?;
-    env.result
-        .get("places")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|p| p.get("title"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-fn count_worktree_chat_sessions(
-    cli_path_override: Option<&str>,
-    worktree_selector: &str,
-) -> Option<usize> {
-    let valid = validate_worktree_selector(worktree_selector).ok()?;
-    let args = vec![
-        "agent".into(),
-        "list".into(),
-        "--worktree".into(),
-        valid,
-        "--json".into(),
-    ];
-    let env = run_orca_read_json(cli_path_override, &args).ok()?;
-    let arr = env.result.get("agents").and_then(Value::as_array)?;
-    Some(
-        arr.iter()
-            .filter(|a| a.get("kind").and_then(Value::as_str).unwrap_or("chat") == "chat")
-            .count(),
-    )
 }
 
 fn validate_bot_name(raw: &str) -> Result<String, String> {
@@ -893,75 +833,20 @@ pub(crate) fn build_focus_orca_plan(req: &OrcaFocusRequest) -> OrcaFocusPlan {
     }
 }
 
-fn focus_orca_chat_tab_after_window(
-    cli_path_override: Option<&str>,
-    req: &OrcaFocusRequest,
-    worktree_selector: Option<&str>,
-    preferred_window_title: Option<&str>,
-) -> (bool, Option<String>) {
-    let target_title = resolve_orca_session_title(cli_path_override, req);
-    let Some(title) = target_title else {
-        if let Some(sel) = worktree_selector {
-            if count_worktree_chat_sessions(cli_path_override, sel).is_some_and(|n| n <= 1) {
-                return (true, None);
-            }
-        }
-        return (
-            false,
-            Some("已切到工作区，缺少会话标题无法确认目标标签，请在 Orca 标签栏点选".into()),
-        );
-    };
-
-    match super::uia::switch_orca_chat_tab(&title, preferred_window_title) {
-        super::uia::TabSwitchResult::Switched => (true, None),
-        super::uia::TabSwitchResult::Ambiguous(n) => (
-            false,
-            Some(format!(
-                "已切到目标工作区，但检测到 {n} 个同名标签「{title}」，请手动点选"
-            )),
-        ),
-        super::uia::TabSwitchResult::NotFound { seen_tabs } => {
-            // If Orca hides the tab bar when a worktree only has a single open chat,
-            // confirm via `orca agent list --worktree` before calling it a degradation.
-            if seen_tabs == 0 {
-                if let Some(sel) = worktree_selector {
-                    if count_worktree_chat_sessions(cli_path_override, sel).is_some_and(|n| n <= 1)
-                    {
-                        return (true, None);
-                    }
-                }
-            }
-            (
-                false,
-                Some(format!(
-                    "已切到目标工作区，但未在标签栏定位到「{title}」，请手动点选"
-                )),
-            )
-        }
-        super::uia::TabSwitchResult::Unavailable(_) => {
-            if let Some(sel) = worktree_selector {
-                if count_worktree_chat_sessions(cli_path_override, sel).is_some_and(|n| n <= 1) {
-                    return (true, None);
-                }
-            }
-            (
-                false,
-                Some(format!(
-                    "已切到目标工作区，请手动在标签栏点选「{title}」"
-                )),
-            )
-        }
-    }
-}
-
 pub fn focus_orca_session(
     cli_path_override: Option<&str>,
     req: &OrcaFocusRequest,
 ) -> Result<OrcaFocusResult, String> {
+    // Bring Orca to the foreground immediately (<2ms Win32 focus) so clicking never feels frozen.
+    let mut window_focused = focus_orca_app_window();
     let mut navigated = false;
     let mut detail: Option<String> = None;
-    let mut preferred_window_title: Option<String> = None;
-    let mut focused_by_cli_window = false;
+
+    let session_title = req
+        .session_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     match build_focus_orca_plan(req) {
         OrcaFocusPlan::BotChat { args } => match run_orca_action_json(cli_path_override, &args) {
@@ -971,12 +856,10 @@ pub fn focus_orca_session(
                     .get("focused")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                if !navigated {
-                    detail = Some("已在 Orca 中打开该 Bot 会话，已置前主窗口".into());
-                }
+                window_focused = focus_orca_app_window() || window_focused;
             }
             Err(e) => {
-                detail = Some(format!("Bot 会话跳转降级为置前窗口: {e}"));
+                detail = Some(format!("Bot 会话跳转失败: {e}"));
             }
         },
         OrcaFocusPlan::Terminal { args } => match run_orca_action_json(cli_path_override, &args) {
@@ -988,103 +871,55 @@ pub fn focus_orca_session(
                     .or_else(|| env.result.get("navigated"))
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                if !navigated {
-                    detail = Some("已置前 Orca 窗口，但未确认切到目标终端标签页".into());
-                }
+                window_focused = focus_orca_app_window() || window_focused;
             }
             Err(e) => {
-                detail = Some(format!("终端切换失败，已尝试置前窗口: {e}"));
+                detail = Some(format!("终端切换失败: {e}"));
             }
         },
-        OrcaFocusPlan::Worktree { selector, args } => {
-            match run_orca_action_json(cli_path_override, &args) {
-                Ok(_) => {
-                    // Multi-window precision: focus the exact Orca window hosting this workspace.
-                    if let Some(win_snap) = fetch_orca_windows(cli_path_override) {
-                        if let Some(target_win) = resolve_orca_target_window(
-                            &win_snap,
-                            req.worktree_id.as_deref(),
-                            req.worktree_path.as_deref(),
-                        ) {
-                            preferred_window_title = target_win.window_title.clone();
-                            if win_snap.windows.len() > 1 {
-                                focused_by_cli_window = focus_orca_window_by_key(
-                                    cli_path_override,
-                                    &target_win.window_key,
-                                );
-                            }
-                        }
-                    }
-                    let window_focused = focus_orca_app_window_preferred(
-                        preferred_window_title.as_deref(),
-                        focused_by_cli_window,
-                    );
-                    let (tab_ok, tab_detail) = focus_orca_chat_tab_after_window(
-                        cli_path_override,
-                        req,
-                        Some(&selector),
-                        preferred_window_title.as_deref(),
-                    );
-                    navigated = tab_ok;
-                    detail = tab_detail;
+        OrcaFocusPlan::Worktree { args, .. } => {
+            // Fast path (~20-50ms, zero CLI subprocesses): if the target tab is already visible in
+            // the foreground Orca workspace's tab bar, switch directly without `worktree activate`.
+            if let Some(title) = session_title.filter(|t| !super::uia::is_generic_tab_title(t)) {
+                if super::uia::switch_orca_chat_tab_fast(title, 1, 0)
+                    == super::uia::TabSwitchResult::Switched
+                {
                     return Ok(OrcaFocusResult {
-                        ok: navigated || window_focused,
-                        window_focused,
-                        navigated,
-                        detail,
+                        ok: true,
+                        window_focused: true,
+                        navigated: true,
+                        detail: None,
                     });
                 }
+            }
+            // Cross-workspace fallback: single `worktree activate` + bounded UIA tab pass (<=300ms).
+            match run_orca_action_json(cli_path_override, &args) {
+                Ok(_) => {
+                    window_focused = focus_orca_app_window() || window_focused;
+                    navigated = match session_title {
+                        Some(title) => {
+                            super::uia::switch_orca_chat_tab_fast(title, 2, 120)
+                                == super::uia::TabSwitchResult::Switched
+                        }
+                        None => true,
+                    };
+                }
                 Err(e) => {
-                    detail = Some(format!("Worktree 激活降级为置前窗口: {e}"));
+                    detail = Some(format!("Worktree 激活失败: {e}"));
                 }
             }
         }
-        OrcaFocusPlan::FolderWorkspace { detail: fallback_msg } => {
-            let mut already_active_here = false;
-            if let Some(win_snap) = fetch_orca_windows(cli_path_override) {
-                if let Some(target_win) = resolve_orca_target_window(
-                    &win_snap,
-                    req.worktree_id.as_deref(),
-                    req.worktree_path.as_deref(),
-                ) {
-                    preferred_window_title = target_win.window_title.clone();
-                    already_active_here = target_win.is_already_active_workspace;
-                    if already_active_here && win_snap.windows.len() > 1 {
-                        focused_by_cli_window =
-                            focus_orca_window_by_key(cli_path_override, &target_win.window_key);
-                    }
-                }
+        OrcaFocusPlan::FolderWorkspace { .. } => {
+            // Folder workspaces cannot be CLI-activated yet, but if the workspace is already open
+            // in Orca we can still switch directly between its tabs via the 1-pass UIA fast path.
+            if let Some(title) = session_title.filter(|t| !super::uia::is_generic_tab_title(t)) {
+                navigated = super::uia::switch_orca_chat_tab_fast(title, 1, 0)
+                    == super::uia::TabSwitchResult::Switched;
             }
-            let window_focused = focus_orca_app_window_preferred(
-                preferred_window_title.as_deref(),
-                focused_by_cli_window,
-            );
-            if already_active_here {
-                let (tab_ok, tab_detail) = focus_orca_chat_tab_after_window(
-                    cli_path_override,
-                    req,
-                    None,
-                    preferred_window_title.as_deref(),
-                );
-                navigated = tab_ok;
-                detail = tab_detail;
-            } else {
-                detail = Some(fallback_msg);
-            }
-            return Ok(OrcaFocusResult {
-                ok: navigated || window_focused,
-                window_focused,
-                navigated,
-                detail,
-            });
         }
-        OrcaFocusPlan::WindowOnly { detail: msg } => {
-            detail = Some(msg);
-        }
+        OrcaFocusPlan::WindowOnly { .. } => {}
     }
 
-    let window_focused =
-        focus_orca_app_window_preferred(preferred_window_title.as_deref(), focused_by_cli_window);
     Ok(OrcaFocusResult {
         ok: navigated || window_focused,
         window_focused,

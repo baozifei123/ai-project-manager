@@ -3150,6 +3150,7 @@ export interface OrcaWorktreeEntry {
   branch: string | null;
   workspaceKind: string;
   botName?: string | null;
+  isBotHome?: boolean;
   isMainWorktree: boolean;
   isArchived: boolean;
   isPinned: boolean;
@@ -3180,6 +3181,7 @@ export interface OrcaAgentSession {
   worktreeName: string;
   workspaceKind: string;
   botName?: string | null;
+  isBotHome?: boolean;
   isMainWorktree: boolean;
   repoId: string;
   repoName: string;
@@ -3211,6 +3213,7 @@ export interface OrcaMainWorktreeFingerprint {
   title: string;
   prompt: string;
   updatedTs: number;
+  isWorking?: boolean;
 }
 
 export interface OrcaOverview {

@@ -1,16 +1,15 @@
-//! Native Windows UI Automation (UIA) helper for switching Orca workspace Chat tabs.
+//! Fast, safety-hardened Windows UI Automation (UIA) helper for switching Orca Chat tabs.
 //!
-//! Orca's official CLI (`orca worktree activate`) switches to a Git worktree but does not
-//! expose a subcommand to activate a specific Chat tab inside that worktree. On Windows,
-//! Orca's Electron tab bar exposes each workspace tab in the UIA tree as a `Button` whose
-//! accessible name follows `[<status> ]<title> 关闭选项卡 <title>` (or `Close tab <title>`),
-//! while its child close button starts with `关闭选项卡 ` / `Close tab `.
+//! Used in two bounded paths:
+//! 1. Same-workspace fast path (`max_attempts = 1`, ~20-50ms, zero CLI subprocesses):
+//!    immediately switches tabs when the target chat tab is already visible in Orca's tab bar.
+//! 2. Cross-workspace post-activate pass (`max_attempts = 2`, 120ms delay, <=300ms):
+//!    selects the target tab after `orca worktree activate` brings the target worktree forward.
 //!
 //! Safety invariants:
 //! - Hard-reject any element whose name starts with a close-tab prefix so we NEVER close a tab.
 //! - Only invoke a tab when the target title matches a SINGLE unambiguous tab (`Unique(idx)`).
-//! - On duplicate titles, missing tabs, or unavailable UIA, return a non-mutating degradation
-//!   result so the caller can keep the unread indicator and show a clear notice.
+//! - Reject generic placeholder titles on the zero-CLI fast path so we never match a wrong workspace.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TabMatchOutcome {
@@ -22,9 +21,9 @@ pub(crate) enum TabMatchOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TabSwitchResult {
     Switched,
-    Ambiguous(usize),
-    NotFound { seen_tabs: usize },
-    Unavailable(String),
+    Ambiguous,
+    NotFound,
+    Unavailable,
 }
 
 pub(crate) fn normalize_tab_ws(raw: &str) -> String {
@@ -38,26 +37,32 @@ fn starts_with_close_prefix(norm: &str) -> bool {
         || lower.starts_with("close tab")
 }
 
-fn is_new_tab_placeholder(norm: &str) -> bool {
-    let lower = norm.to_lowercase();
-    matches!(
-        lower.as_str(),
-        "" | "新标签页" | "新建标签页" | "new tab" | "close tab" | "关闭选项卡"
-    )
+pub(crate) fn is_generic_tab_title(raw: &str) -> bool {
+    let lower = normalize_tab_ws(raw).to_lowercase();
+    lower.chars().count() < 2
+        || matches!(
+            lower.as_str(),
+            "新标签页"
+                | "新建标签页"
+                | "新对话"
+                | "新线程"
+                | "未命名"
+                | "new tab"
+                | "new chat"
+                | "untitled"
+                | "close tab"
+                | "关闭选项卡"
+        )
 }
 
 /// Extract the clean chat tab title from an Orca UIA `Button` or `TabItem` accessible name.
 /// Returns `None` for close buttons, action buttons, and non-tab chrome controls.
 pub(crate) fn extract_orca_chat_tab_title(raw_name: &str, is_tab_item: bool) -> Option<String> {
     let norm = normalize_tab_ws(raw_name);
-    if norm.is_empty() || starts_with_close_prefix(&norm) || is_new_tab_placeholder(&norm) {
+    if norm.is_empty() || starts_with_close_prefix(&norm) || is_generic_tab_title(&norm) {
         return None;
     }
 
-    // Primary invariant: Orca tab buttons wrap their inner close button, producing
-    // `[<optional status> ]<title> 关闭选项卡 <title>` or `... Close tab <title>`.
-    // Taking the text after the LAST close-tab marker strips any localized status prefix
-    // while strictly distinguishing tab headers from sidebar/message buttons.
     for marker in [" 关闭选项卡 ", " 关闭标签页 "] {
         if let Some(pos) = norm.rfind(marker) {
             let prefix = norm[..pos].trim();
@@ -79,13 +84,11 @@ pub(crate) fn extract_orca_chat_tab_title(raw_name: &str, is_tab_item: bool) -> 
         return None;
     }
 
-    // For `ControlType::TabItem` (future Orca builds that switch from Button to TabItem),
-    // accept the normalized label directly after stripping known leading status words.
     if is_tab_item {
         let stripped = strip_known_tab_status_prefix(&norm);
         if !stripped.is_empty()
             && !starts_with_close_prefix(stripped)
-            && !is_new_tab_placeholder(stripped)
+            && !is_generic_tab_title(stripped)
         {
             return Some(stripped.to_string());
         }
@@ -132,8 +135,7 @@ fn clean_truncation_key(raw: &str) -> String {
 }
 
 /// Conservatively match `target_title` against discovered Orca tab titles.
-/// Pass 1 requires exact normalized equality; Pass 2 allows prefix match for truncated labels
-/// (>= 6 chars on the shorter side). Ambiguous (>1) matches NEVER guess.
+/// Pass 1 requires exact normalized equality; Pass 2 allows unambiguous prefix match (>= 6 chars).
 pub(crate) fn match_orca_tab_index(tab_titles: &[String], target_title: &str) -> TabMatchOutcome {
     let target_norm = normalize_tab_ws(target_title).to_lowercase();
     if target_norm.is_empty() {
@@ -181,9 +183,10 @@ pub(crate) fn match_orca_tab_index(tab_titles: &[String], target_title: &str) ->
 }
 
 #[cfg(windows)]
-pub(crate) fn switch_orca_chat_tab(
+pub(crate) fn switch_orca_chat_tab_fast(
     target_title: &str,
-    preferred_window_title: Option<&str>,
+    max_attempts: usize,
+    retry_delay_ms: u64,
 ) -> TabSwitchResult {
     use std::ffi::c_void;
     use std::time::Duration;
@@ -201,8 +204,8 @@ pub(crate) fn switch_orca_chat_tab(
     };
 
     let target = target_title.trim();
-    if target.is_empty() {
-        return TabSwitchResult::NotFound { seen_tabs: 0 };
+    if target.is_empty() || max_attempts == 0 {
+        return TabSwitchResult::NotFound;
     }
 
     struct ComGuard(bool);
@@ -215,57 +218,46 @@ pub(crate) fn switch_orca_chat_tab(
     }
 
     let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    // S_OK (0) or S_FALSE (1) mean we initialized COM on this thread and must uninitialize it;
-    // RPC_E_CHANGED_MODE (0x80010106) means COM is already initialized on this thread (STA), which is fine.
-    const RPC_E_CHANGED_MODE: i32 = -2147417850_i32; // 0x80010106
+    const RPC_E_CHANGED_MODE: i32 = -2147417850_i32;
     let _com_guard = if com_hr.is_ok() {
         ComGuard(true)
     } else if com_hr.0 == RPC_E_CHANGED_MODE {
         ComGuard(false)
     } else {
-        return TabSwitchResult::Unavailable(format!("COM 初始化失败: {com_hr:?}"));
+        return TabSwitchResult::Unavailable;
     };
 
-    let uia: IUIAutomation =
-        match unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) } {
-            Ok(inst) => inst,
-            Err(e) => return TabSwitchResult::Unavailable(format!("创建 UIA 实例失败: {e}")),
-        };
+    let Ok(uia) =
+        (unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) })
+    else {
+        return TabSwitchResult::Unavailable;
+    };
 
     let cond = unsafe {
-        let btn_cond = match uia.CreatePropertyCondition(
+        let Ok(btn_cond) = uia.CreatePropertyCondition(
             UIA_ControlTypePropertyId,
             &VARIANT::from(UIA_ButtonControlTypeId.0),
-        ) {
-            Ok(c) => c,
-            Err(e) => return TabSwitchResult::Unavailable(format!("创建 UIA 条件失败: {e}")),
+        ) else {
+            return TabSwitchResult::Unavailable;
         };
-        let tab_cond = match uia.CreatePropertyCondition(
+        let Ok(tab_cond) = uia.CreatePropertyCondition(
             UIA_ControlTypePropertyId,
             &VARIANT::from(UIA_TabItemControlTypeId.0),
-        ) {
-            Ok(c) => c,
-            Err(e) => return TabSwitchResult::Unavailable(format!("创建 UIA 条件失败: {e}")),
+        ) else {
+            return TabSwitchResult::Unavailable;
         };
-        match uia.CreateOrCondition(&btn_cond, &tab_cond) {
-            Ok(c) => c,
-            Err(e) => return TabSwitchResult::Unavailable(format!("组合 UIA 条件失败: {e}")),
-        }
+        let Ok(combined) = uia.CreateOrCondition(&btn_cond, &tab_cond) else {
+            return TabSwitchResult::Unavailable;
+        };
+        combined
     };
 
-    let hwnds = collect_orca_window_hwnds(preferred_window_title);
+    let hwnds = collect_orca_window_hwnds();
     if hwnds.is_empty() {
-        return TabSwitchResult::Unavailable("未找到运行中的 Orca 窗口".into());
+        return TabSwitchResult::Unavailable;
     }
 
-    // Retry briefly to absorb both worktree switch tab-bar re-render and Chromium's lazy
-    // first-time UIA accessibility tree activation (~150-400ms on a fresh Orca process).
-    const MAX_ATTEMPTS: usize = 6;
-    const RETRY_DELAY_MS: u64 = 150;
-    let mut last_seen_tabs = 0usize;
-
-    for attempt in 0..MAX_ATTEMPTS {
-        let mut attempt_seen_tabs = 0usize;
+    for attempt in 0..max_attempts {
         for &raw_hwnd in &hwnds {
             let hwnd = HWND(raw_hwnd as *mut c_void);
             let Ok(root) = (unsafe { uia.ElementFromHandle(hwnd) }) else {
@@ -296,21 +288,15 @@ pub(crate) fn switch_orca_chat_tab(
                 }
             }
 
-            attempt_seen_tabs = attempt_seen_tabs.max(candidates.len());
             let titles: Vec<String> = candidates.iter().map(|(_, t)| t.clone()).collect();
             match match_orca_tab_index(&titles, target) {
                 TabMatchOutcome::Unique(idx) => {
                     let (el, _) = &candidates[idx];
-                    // Final safety guard: verify element name right before invoking so we never
-                    // accidentally trigger a close button even if DOM recycled mid-scan.
                     let current_name = unsafe { el.CurrentName() }
                         .map(|b| b.to_string())
                         .unwrap_or_default();
-                    let norm_check = normalize_tab_ws(&current_name);
-                    if starts_with_close_prefix(&norm_check) {
-                        return TabSwitchResult::Unavailable(
-                            "UIA 元素校验拦截：目标为关闭按钮".into(),
-                        );
+                    if starts_with_close_prefix(&normalize_tab_ws(&current_name)) {
+                        return TabSwitchResult::Unavailable;
                     }
                     let invoked = unsafe {
                         el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
@@ -323,30 +309,26 @@ pub(crate) fn switch_orca_chat_tab(
                                 .and_then(|p| p.Select())
                                 .is_ok()
                     };
-                    if invoked {
-                        return TabSwitchResult::Switched;
-                    }
-                    return TabSwitchResult::Unavailable("UIA 触发选项卡切换失败".into());
+                    return if invoked {
+                        TabSwitchResult::Switched
+                    } else {
+                        TabSwitchResult::Unavailable
+                    };
                 }
-                TabMatchOutcome::Ambiguous(n) => {
-                    return TabSwitchResult::Ambiguous(n);
-                }
+                TabMatchOutcome::Ambiguous(_) => return TabSwitchResult::Ambiguous,
                 TabMatchOutcome::NotFound => {}
             }
         }
-        last_seen_tabs = attempt_seen_tabs;
-        if attempt + 1 < MAX_ATTEMPTS {
-            std::thread::sleep(Duration::from_millis(RETRY_DELAY_MS));
+        if attempt + 1 < max_attempts && retry_delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(retry_delay_ms));
         }
     }
 
-    TabSwitchResult::NotFound {
-        seen_tabs: last_seen_tabs,
-    }
+    TabSwitchResult::NotFound
 }
 
 #[cfg(windows)]
-fn collect_orca_window_hwnds(preferred_window_title: Option<&str>) -> Vec<isize> {
+fn collect_orca_window_hwnds() -> Vec<isize> {
     use std::ffi::c_void;
     use std::path::Path;
 
@@ -360,7 +342,6 @@ fn collect_orca_window_hwnds(preferred_window_title: Option<&str>) -> Vec<isize>
         ) -> i32;
         fn IsWindowVisible(hwnd: *mut c_void) -> i32;
         fn GetWindowTextLengthW(hwnd: *mut c_void) -> i32;
-        fn GetWindowTextW(hwnd: *mut c_void, buf: *mut u16, max_count: i32) -> i32;
         fn GetWindowThreadProcessId(hwnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
         fn GetForegroundWindow() -> *mut c_void;
     }
@@ -404,10 +385,6 @@ fn collect_orca_window_hwnds(preferred_window_title: Option<&str>) -> Vec<isize>
         }
     }
 
-    struct CollectState {
-        windows: Vec<(isize, String)>,
-    }
-
     extern "system" fn enum_cb(hwnd: *mut c_void, lparam: isize) -> i32 {
         unsafe {
             if IsWindowVisible(hwnd) == 0 || GetWindowTextLengthW(hwnd) <= 0 {
@@ -415,52 +392,28 @@ fn collect_orca_window_hwnds(preferred_window_title: Option<&str>) -> Vec<isize>
             }
             let mut pid: u32 = 0;
             GetWindowThreadProcessId(hwnd, &mut pid);
-            if !is_orca_pid(pid) {
-                return 1;
+            if is_orca_pid(pid) {
+                let list = &mut *(lparam as *mut Vec<isize>);
+                list.push(hwnd as isize);
             }
-            let mut buf = [0u16; 256];
-            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-            let title = if len > 0 {
-                String::from_utf16_lossy(&buf[..len as usize])
-                    .trim()
-                    .to_string()
-            } else {
-                String::new()
-            };
-            let state = &mut *(lparam as *mut CollectState);
-            state.windows.push((hwnd as isize, title));
         }
         1
     }
 
-    let mut state = CollectState {
-        windows: Vec::new(),
-    };
+    let mut windows: Vec<isize> = Vec::new();
     let fg_hwnd = unsafe {
-        EnumWindows(enum_cb, (&mut state as *mut CollectState) as isize);
+        EnumWindows(enum_cb, (&mut windows as *mut Vec<isize>) as isize);
         GetForegroundWindow() as isize
     };
-
-    let pref = preferred_window_title
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_lowercase());
-
-    state.windows.sort_by_key(|(hwnd, title)| {
-        let title_match = pref
-            .as_deref()
-            .is_some_and(|p| title.to_lowercase().contains(p));
-        let is_fg = *hwnd == fg_hwnd;
-        (if title_match { 0 } else { 1 }, if is_fg { 0 } else { 1 })
-    });
-
-    state.windows.into_iter().map(|(h, _)| h).collect()
+    windows.sort_by_key(|&h| if h == fg_hwnd { 0 } else { 1 });
+    windows
 }
 
 #[cfg(not(windows))]
-pub(crate) fn switch_orca_chat_tab(
+pub(crate) fn switch_orca_chat_tab_fast(
     _target_title: &str,
-    _preferred_window_title: Option<&str>,
+    _max_attempts: usize,
+    _retry_delay_ms: u64,
 ) -> TabSwitchResult {
-    TabSwitchResult::Unavailable("当前平台不支持 Windows UIA 选项卡切换".into())
+    TabSwitchResult::Unavailable
 }

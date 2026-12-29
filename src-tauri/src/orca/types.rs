@@ -66,6 +66,8 @@ pub struct OrcaWorktreeEntry {
     #[serde(default)]
     pub bot_name: Option<String>,
     #[serde(default)]
+    pub is_bot_home: bool,
+    #[serde(default)]
     pub parent_worktree_id: Option<String>,
     #[serde(default)]
     pub child_worktree_ids: Vec<String>,
@@ -102,6 +104,8 @@ pub struct OrcaAgentSession {
     pub workspace_kind: String,
     #[serde(default)]
     pub bot_name: Option<String>,
+    #[serde(default)]
+    pub is_bot_home: bool,
     pub is_main_worktree: bool,
     pub repo_id: String,
     pub repo_name: String,
@@ -145,6 +149,8 @@ pub struct OrcaMainWorktreeFingerprint {
     pub title: String,
     pub prompt: String,
     pub updated_ts: i64,
+    #[serde(default)]
+    pub is_working: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

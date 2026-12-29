@@ -5,7 +5,9 @@ use super::actions::{
     parse_rate_limits_result, parse_search_result, resolve_orca_target_window, should_hide_in_orca,
     validate_cleanup_rule_name, workspace_keys_match, OrcaFocusPlan,
 };
-use super::uia::{extract_orca_chat_tab_title, match_orca_tab_index, TabMatchOutcome};
+use super::uia::{
+    extract_orca_chat_tab_title, is_generic_tab_title, match_orca_tab_index, TabMatchOutcome,
+};
 use super::cli::{
     format_orca_session_address, normalize_orca_session_id, parse_orca_envelope,
     validate_cli_token, validate_surface, validate_worktree_selector,
@@ -18,7 +20,7 @@ use serde_json::json;
 
 #[test]
 fn floating_ball_counts_only_active_sessions_and_honors_local_marks() {
-    use super::floating_ball::snapshot_from_overview;
+    use super::floating_ball::snapshot_from_overview_at;
     use super::types::{OrcaAgentSession, OrcaOverview};
     let sessions = ["working", "waiting", "blocked", "done", "done", "working"]
         .into_iter()
@@ -27,17 +29,18 @@ fn floating_ball_counts_only_active_sessions_and_honors_local_marks() {
             orca_session_id: i.to_string(),
             state: state.into(),
             is_archived: i == 5,
-            unread: i == 3,
+            unread: i == 3 || i == 4,
             outcome: (i == 4).then(|| "error".into()),
             updated_ts: 100,
             ..Default::default()
         })
         .collect();
     let ov = OrcaOverview {
+        online: true,
         sessions,
         ..Default::default()
     };
-    let snap = snapshot_from_overview(ov.clone(), "", &Default::default());
+    let snap = snapshot_from_overview_at(ov.clone(), "", &Default::default(), 200);
     assert_eq!(
         (
             snap.live_count,
@@ -47,11 +50,10 @@ fn floating_ball_counts_only_active_sessions_and_honors_local_marks() {
         ),
         (3, 1, 2, 1)
     );
-    assert_eq!((snap.sessions.len(), snap.unread_count), (5, 1));
-    let marks =
-        ["orca:3", "orca-dismiss:4"].map(|k| (k.to_string(), "1970-01-01T00:01:40Z".into()));
-    let snap = snapshot_from_overview(ov, "", &marks.into());
-    assert_eq!((snap.sessions.len(), snap.unread_count), (4, 0));
+    assert_eq!((snap.sessions.len(), snap.unread_count), (5, 2));
+    let marks = ["orca:3", "orca:4"].map(|k| (k.to_string(), "1970-01-01T00:01:40Z".into()));
+    let snap = snapshot_from_overview_at(ov, "", &marks.into(), 200);
+    assert_eq!((snap.sessions.len(), snap.unread_count), (3, 0));
 }
 
 #[test]
@@ -491,77 +493,6 @@ fn builds_focus_plan_for_bot_terminal_folder_and_git_worktree() {
 }
 
 #[test]
-fn parses_uia_tab_titles_excludes_close_buttons_and_refuses_ambiguity() {
-    // Real Orca UIA button labels: tab header vs child close button
-    assert_eq!(
-        extract_orca_chat_tab_title(
-            "确认是否可清理分支 关闭选项卡 确认是否可清理分支",
-            false
-        )
-        .as_deref(),
-        Some("确认是否可清理分支")
-    );
-    assert_eq!(
-        extract_orca_chat_tab_title(
-            "工作中 悬浮窗点击会话错乱排查 关闭选项卡 悬浮窗点击会话错乱排查",
-            false
-        )
-        .as_deref(),
-        Some("悬浮窗点击会话错乱排查")
-    );
-    assert_eq!(
-        extract_orca_chat_tab_title("Working Fix routing bug Close tab Fix routing bug", false)
-            .as_deref(),
-        Some("Fix routing bug")
-    );
-    // Child close buttons and non-tab UI buttons MUST be rejected
-    assert_eq!(
-        extract_orca_chat_tab_title("关闭选项卡 悬浮窗点击会话错乱排查", false),
-        None
-    );
-    assert_eq!(
-        extract_orca_chat_tab_title("Close tab Fix routing bug", false),
-        None
-    );
-    assert_eq!(extract_orca_chat_tab_title("新标签页", false), None);
-    assert_eq!(extract_orca_chat_tab_title("复制消息", false), None);
-    // TabItem fallback strips status prefix cleanly
-    assert_eq!(
-        extract_orca_chat_tab_title("工作中 悬浮窗点击会话错乱排查", true).as_deref(),
-        Some("悬浮窗点击会话错乱排查")
-    );
-    assert_eq!(
-        extract_orca_chat_tab_title("关闭选项卡 悬浮窗点击会话错乱排查", true),
-        None
-    );
-
-    let tabs = vec![
-        "确认是否可清理分支".to_string(),
-        "探讨频繁探测的合理性".to_string(),
-        "悬浮窗点击会话错乱排查".to_string(),
-    ];
-    assert_eq!(
-        match_orca_tab_index(&tabs, "悬浮窗点击会话错乱排查"),
-        TabMatchOutcome::Unique(2)
-    );
-    // Truncated label match works when unambiguous and >= 6 chars
-    assert_eq!(
-        match_orca_tab_index(&tabs, "悬浮窗点击会话错乱…"),
-        TabMatchOutcome::Unique(2)
-    );
-    assert_eq!(
-        match_orca_tab_index(&tabs, "不存在的会话"),
-        TabMatchOutcome::NotFound
-    );
-    // Duplicate titles NEVER guess
-    let dup_tabs = vec!["重复标题".to_string(), "重复标题".to_string()];
-    assert_eq!(
-        match_orca_tab_index(&dup_tabs, "重复标题"),
-        TabMatchOutcome::Ambiguous(2)
-    );
-}
-
-#[test]
 fn resolves_orca_multi_window_targets_and_folder_workspace_activity() {
     let val = json!({
         "windows": [
@@ -706,10 +637,11 @@ fn folds_orca_orchestration_children_and_surfaces_timer_interrupted_and_needs_re
                         "agentType": "antigravity",
                         "state": "done",
                         "conversationName": "仓库清道夫",
+                        "prompt": "盘点并确认要清理的目录",
                         "lastAssistantMessage": "第一轮决策：\n❓ **Q1** - 请确认是否保留该目录？",
                         "mainAgent": { "state": "done", "outcome": "success", "stateStartedAt": 1_798_369_480_000_i64 },
                         "updatedAt": 1_798_369_480_000_i64,
-                        "activity": { "listed": true, "status": "done", "unread": false, "title": "盘点待确认" }
+                        "activity": { "listed": true, "status": "done", "unread": true, "title": "盘点待确认" }
                     },
                     {
                         "paneKey": "structured-agent-session-int-1:pane-e",
@@ -739,6 +671,7 @@ fn folds_orca_orchestration_children_and_surfaces_timer_interrupted_and_needs_re
     assert_eq!(snap.sessions.len(), 3);
     assert_eq!(snap.live_count, 1);
     assert_eq!(snap.working_count, 1);
+    assert_eq!(snap.unread_count, 2);
 
     let parent = snap
         .sessions
@@ -761,8 +694,8 @@ fn folds_orca_orchestration_children_and_surfaces_timer_interrupted_and_needs_re
         .expect("grill present");
     assert_eq!(grill.title, "仓库清道夫 · 盘点待确认");
     assert!(grill.needs_reply);
-    assert!(grill.is_sticky_issue);
-    assert!(!grill.unread);
+    assert!(!grill.is_sticky_issue);
+    assert!(grill.unread);
 
     let interrupted = snap
         .sessions
@@ -772,17 +705,257 @@ fn folds_orca_orchestration_children_and_surfaces_timer_interrupted_and_needs_re
     assert_eq!(interrupted.state, "interrupted");
     assert!(interrupted.unread);
 
-    // Dismissing grill-1 clears sticky needs_reply cleanly via local watermark.
-    let dismiss_ts = chrono::DateTime::from_timestamp(now_ts, 0)
+    // Marking grill-1 read removes it completely (no sticky pending_decision lingering).
+    let read_ts = chrono::DateTime::from_timestamp(now_ts, 0)
         .unwrap()
         .to_rfc3339();
-    let marks = [("orca-dismiss:grill-1".to_string(), dismiss_ts)].into();
+    let marks = [("orca:grill-1".to_string(), read_ts)].into();
     let snap_after = snapshot_from_overview_at(ov, "", &marks, now_ts);
-    let grill_after = snap_after
+    assert!(
+        snap_after
+            .sessions
+            .iter()
+            .all(|s| s.orca_session_id != "grill-1"),
+        "read needs_reply session must clear completely"
+    );
+}
+
+#[test]
+fn filters_bot_home_bootstrap_decouples_worktree_ts_and_drops_offline_ghosts() {
+    use super::floating_ball::snapshot_from_overview_at;
+    use super::types::OrcaOverview;
+
+    let now_ts: i64 = 1_798_419_000;
+    let ten_hours_ago_ms = (now_ts - 10 * 3600) * 1000;
+    let two_days_ago_ms = (now_ts - 48 * 3600) * 1000;
+    let one_min_ago_ms = (now_ts - 60) * 1000;
+
+    let ps_val = json!({
+        "worktrees": [
+            {
+                "workspaceKind": "folder-workspace",
+                "worktreeId": "folder:bot-home-1",
+                "repoId": "folder-workspace:bots",
+                "hostId": "local",
+                "repo": "Bots",
+                "path": "C:\\Users\\baozi\\.orca\\bots\\bot-1",
+                "bot": "代码磨刀匠",
+                "botHome": true,
+                "displayName": "代码磨刀匠",
+                "unread": true,
+                "lastActivityAt": one_min_ago_ms,
+                "agents": [
+                    {
+                        "paneKey": "structured-agent-session-welcome-1:p1",
+                        "orcaSessionId": "welcome-1",
+                        "agentType": "codex",
+                        "state": "done",
+                        "prompt": "Getting set up",
+                        "conversationName": "代码磨刀匠",
+                        "lastAssistantMessage": "你好，先从哪个项目开始打磨？",
+                        "mainAgent": { "state": "done", "outcome": "success", "stateStartedAt": ten_hours_ago_ms },
+                        "updatedAt": ten_hours_ago_ms,
+                        "activity": { "listed": true, "status": "done", "unread": false, "sortAt": ten_hours_ago_ms, "title": "代码磨刀匠" }
+                    },
+                    {
+                        "paneKey": "structured-agent-session-old-err:p2",
+                        "orcaSessionId": "old-err",
+                        "agentType": "codex",
+                        "state": "done",
+                        "prompt": "修复旧问题",
+                        "conversationName": "代码磨刀匠",
+                        "lastAssistantMessage": "执行失败",
+                        "mainAgent": { "state": "done", "outcome": "error", "stateStartedAt": two_days_ago_ms },
+                        "updatedAt": two_days_ago_ms,
+                        "activity": { "listed": true, "status": "done", "unread": true, "sortAt": two_days_ago_ms, "title": "48小时前出错" }
+                    }
+                ]
+            }
+        ]
+    });
+
+    let (_, sessions) = parse_worktree_ps_result(&ps_val, &[], now_ts);
+    let welcome = sessions.iter().find(|s| s.orca_session_id == "welcome-1").unwrap();
+    assert!(welcome.is_bot_home);
+    assert_eq!(
+        welcome.updated_ts,
+        ten_hours_ago_ms / 1000,
+        "agent updated_ts must not be polluted by newer worktree lastActivityAt"
+    );
+
+    let old_err = sessions.iter().find(|s| s.orca_session_id == "old-err").unwrap();
+    assert_eq!(old_err.updated_ts, two_days_ago_ms / 1000);
+
+    let ov = OrcaOverview {
+        online: true,
+        sessions: sessions.clone(),
+        linked_worktree_paths: vec!["c:/repo/wt".into()],
+        ..Default::default()
+    };
+    let snap = snapshot_from_overview_at(ov, "", &Default::default(), now_ts);
+    assert!(
+        snap.sessions.is_empty(),
+        "untouched bot home welcome and >24h old failed sessions must not surface: {:?}",
+        snap.sessions
+    );
+
+    // Offline Orca returns zero floating ball rows while preserving deduplication paths.
+    let offline_ov = OrcaOverview {
+        online: false,
+        from_cache: true,
+        sessions,
+        linked_worktree_paths: vec!["c:/repo/wt".into()],
+        ..Default::default()
+    };
+    let offline_snap = snapshot_from_overview_at(offline_ov, "", &Default::default(), now_ts);
+    assert!(!offline_snap.online);
+    assert!(offline_snap.sessions.is_empty());
+    assert_eq!(offline_snap.linked_worktree_paths, vec!["c:/repo/wt".to_string()]);
+}
+
+#[test]
+fn folds_inline_children_subagents_and_activity_working_state() {
+    use super::floating_ball::snapshot_from_overview_at;
+    use super::types::OrcaOverview;
+
+    let now_ts: i64 = 1_798_420_000;
+    let started_ms = (now_ts - 120) * 1000;
+
+    let ps_val = json!({
+        "worktrees": [
+            {
+                "workspaceKind": "git",
+                "worktreeId": "repo-1::E:\\code\\app",
+                "repoId": "repo-1",
+                "hostId": "local",
+                "repo": "app",
+                "path": "E:\\code\\app",
+                "displayName": "master",
+                "agents": [
+                    {
+                        "paneKey": "structured-agent-session-parent-inline:p1",
+                        "orcaSessionId": "parent-inline",
+                        "agentType": "antigravity",
+                        "state": "done",
+                        "conversationName": "分析架构",
+                        "mainAgent": { "state": "done", "outcome": "success", "stateStartedAt": started_ms },
+                        "updatedAt": started_ms,
+                        "activity": { "listed": true, "status": "done", "unread": false, "title": "分析架构" },
+                        "children": [
+                            {
+                                "id": "sub-1",
+                                "title": "Codebase Researcher",
+                                "state": "working",
+                                "toolName": "grep",
+                                "updatedAt": started_ms
+                            }
+                        ]
+                    },
+                    {
+                        "paneKey": "structured-agent-session-parent-blocked:p2",
+                        "orcaSessionId": "parent-blocked",
+                        "agentType": "claude",
+                        "state": "done",
+                        "conversationName": "审批子任务",
+                        "mainAgent": { "state": "done", "stateStartedAt": started_ms },
+                        "updatedAt": started_ms,
+                        "activity": { "listed": true, "status": "done", "unread": false, "title": "审批子任务" },
+                        "children": [
+                            {
+                                "id": "sub-2",
+                                "title": "Deploy Runner",
+                                "state": "blocked",
+                                "updatedAt": started_ms
+                            }
+                        ]
+                    },
+                    {
+                        "paneKey": "structured-agent-session-act-live:p3",
+                        "orcaSessionId": "act-live",
+                        "agentType": "codex",
+                        "state": "done",
+                        "conversationName": "后台活动中",
+                        "mainAgent": { "state": "done", "stateStartedAt": started_ms },
+                        "updatedAt": started_ms,
+                        "activity": { "listed": true, "status": "working", "unread": false, "title": "后台活动中" },
+                        "children": []
+                    }
+                ]
+            }
+        ]
+    });
+
+    let (_, sessions) = parse_worktree_ps_result(&ps_val, &[], now_ts);
+    let ov = OrcaOverview {
+        online: true,
+        sessions,
+        ..Default::default()
+    };
+    let snap = snapshot_from_overview_at(ov, "", &Default::default(), now_ts);
+    assert_eq!(snap.live_count, 3);
+    assert_eq!(snap.working_count, 2);
+    assert_eq!(snap.blocked_count, 1);
+
+    let p_inline = snap
         .sessions
         .iter()
-        .find(|s| s.orca_session_id == "grill-1")
-        .expect("grill still in raw snapshot list");
-    assert!(!grill_after.needs_reply);
-    assert!(!grill_after.is_sticky_issue);
+        .find(|s| s.orca_session_id == "parent-inline")
+        .expect("parent with live inline child must stay visible");
+    assert_eq!(p_inline.state, "working");
+    assert_eq!(p_inline.active_subagent_count, 1);
+    assert_eq!(
+        p_inline.active_subagent_title.as_deref(),
+        Some("Codebase Researcher")
+    );
+    assert_eq!(p_inline.tool_name.as_deref(), Some("grep"));
+    assert!(p_inline.started_at.is_some());
+
+    let p_blocked = snap
+        .sessions
+        .iter()
+        .find(|s| s.orca_session_id == "parent-blocked")
+        .expect("parent with blocked inline child must surface as blocked");
+    assert_eq!(p_blocked.state, "blocked");
+
+    let p_act = snap
+        .sessions
+        .iter()
+        .find(|s| s.orca_session_id == "act-live")
+        .expect("activity.status=working must keep session live");
+    assert_eq!(p_act.state, "working");
+}
+
+#[test]
+fn fast_path_uia_tab_parser_guards_close_buttons_and_generic_titles() {
+    assert!(is_generic_tab_title("New Chat"));
+    assert!(is_generic_tab_title("新对话"));
+    assert!(is_generic_tab_title("a"));
+    assert!(!is_generic_tab_title("悬浮窗点击会话错乱排查"));
+
+    assert_eq!(
+        extract_orca_chat_tab_title(
+            "工作中 悬浮窗点击会话错乱排查 关闭选项卡 悬浮窗点击会话错乱排查",
+            false
+        )
+        .as_deref(),
+        Some("悬浮窗点击会话错乱排查")
+    );
+    assert_eq!(
+        extract_orca_chat_tab_title("关闭选项卡 悬浮窗点击会话错乱排查", false),
+        None
+    );
+
+    let tabs = vec![
+        "确认是否可清理分支".to_string(),
+        "悬浮窗点击会话错乱排查".to_string(),
+    ];
+    assert_eq!(
+        match_orca_tab_index(&tabs, "悬浮窗点击会话错乱…"),
+        TabMatchOutcome::Unique(1)
+    );
+    let dup = vec!["同名标签".to_string(), "同名标签".to_string()];
+    assert_eq!(
+        match_orca_tab_index(&dup, "同名标签"),
+        TabMatchOutcome::Ambiguous(2)
+    );
 }

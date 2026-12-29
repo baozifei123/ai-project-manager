@@ -99,6 +99,7 @@ pub fn handle_orca(
                         worktree_name: r.worktree_name.unwrap_or_default(),
                         workspace_kind: r.workspace_kind,
                         bot_name: r.bot_name,
+                        is_bot_home: false,
                         is_main_worktree: r.is_main_worktree,
                         repo_id: r.repo_id.unwrap_or_default(),
                         repo_name: r.repo_name.unwrap_or_default(),

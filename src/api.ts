@@ -923,6 +923,7 @@ export const api = {
     }),
   toggleMainWindow: () => invoke<void>("toggle_main_window_cmd"),
   isMainWindowVisible: () => invoke<boolean>("is_main_window_visible"),
+  isOrcaForeground: () => invoke<boolean>("is_orca_foreground"),
   getSpotlightShortcutStatus: () =>
     invoke<SpotlightShortcutStatus>("get_spotlight_shortcut_status"),
   openSpotlightWindow: (initialQuery?: string | null) =>

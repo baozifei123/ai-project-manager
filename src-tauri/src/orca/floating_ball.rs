@@ -1,27 +1,196 @@
-use super::overview::{now_unix_secs, get_orca_overview, truncate_chars};
-use super::types::{OrcaAgentSession, OrcaFloatingBallSession, OrcaFloatingBallSnapshot, OrcaOverview};
+use super::cli::{resolve_orca_cli, run_orca_read_json};
+use super::overview::{
+    decorate_overview_archive_and_projects, now_unix_secs, parse_worktree_ps_result, truncate_chars,
+};
+use super::types::{
+    OrcaAgentSession, OrcaFloatingBallSession, OrcaFloatingBallSnapshot, OrcaMainWorktreeFingerprint,
+    OrcaOverview,
+};
 use crate::db::Database;
 use crate::models::ProjectRecord;
 use crate::t3code::assistant_reply_looks_like_question;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const ORCA_FB_FRESH_TTL: Duration = Duration::from_millis(2_000);
+const ORCA_FB_GRACE_WINDOW: Duration = Duration::from_secs(15);
+
+struct OrcaFbCache {
+    fetched_at: Instant,
+    overview: OrcaOverview,
+    consecutive_misses: u8,
+    last_linked_paths: Vec<String>,
+    last_main_fingerprints: Vec<OrcaMainWorktreeFingerprint>,
+}
+
+static ORCA_FB_CACHE: OnceLock<Mutex<Option<OrcaFbCache>>> = OnceLock::new();
+
+pub(super) fn invalidate_orca_floating_ball_cache() {
+    if let Some(lock) = ORCA_FB_CACHE.get() {
+        if let Ok(mut guard) = lock.lock() {
+            if let Some(entry) = guard.as_mut() {
+                // Expire freshness immediately while keeping dedup fingerprints for grace absorption.
+                entry.fetched_at = Instant::now()
+                    .checked_sub(ORCA_FB_FRESH_TTL + Duration::from_secs(1))
+                    .unwrap_or_else(Instant::now);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_orca_process_running() -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return true;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = false;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if name.eq_ignore_ascii_case("orca.exe") {
+                    found = true;
+                    break;
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+        found
+    }
+}
+
+#[cfg(not(windows))]
+fn is_orca_process_running() -> bool {
+    true
+}
+
+/// Lightweight, floating-ball-dedicated Orca collector:
+/// - Fast-checks whether `orca.exe` is alive before spawning any CLI process.
+/// - Queries `orca worktree ps --since 25h --json` directly without fetching `repo list`
+///   or writing to ULTE SQLite.
+/// - Absorbs a single transient CLI timeout within 15s using the previous snapshot so the
+///   floating ball never flickers offline, and keeps deduplication fingerprints warm while
+///   `orca.exe` is alive.
+fn fetch_lightweight_orca_fb_overview(
+    db: &Database,
+    cli_path_override: Option<&str>,
+    projects: &[ProjectRecord],
+) -> OrcaOverview {
+    let cache_lock = ORCA_FB_CACHE.get_or_init(|| Mutex::new(None));
+
+    if !is_orca_process_running() {
+        if let Ok(mut guard) = cache_lock.lock() {
+            *guard = None;
+        }
+        return OrcaOverview {
+            online: false,
+            ..Default::default()
+        };
+    }
+
+    if resolve_orca_cli(cli_path_override).is_none() {
+        return OrcaOverview {
+            online: false,
+            ..Default::default()
+        };
+    }
+
+    if let Ok(guard) = cache_lock.lock() {
+        if let Some(c) = guard.as_ref() {
+            if c.consecutive_misses == 0 && c.fetched_at.elapsed() < ORCA_FB_FRESH_TTL {
+                return decorate_overview_archive_and_projects(db, c.overview.clone(), projects);
+            }
+        }
+    }
+
+    let ps_args = vec![
+        "worktree".into(),
+        "ps".into(),
+        "--since".into(),
+        "25h".into(),
+        "--json".into(),
+    ];
+    match run_orca_read_json(cli_path_override, &ps_args) {
+        Ok(ps_env) => {
+            let now_ts = now_unix_secs();
+            let (worktrees, sessions) = parse_worktree_ps_result(&ps_env.result, &[], now_ts);
+            let mut ov = OrcaOverview {
+                cli_available: true,
+                online: true,
+                from_cache: false,
+                worktrees,
+                sessions,
+                ..Default::default()
+            };
+            ov = decorate_overview_archive_and_projects(db, ov, projects);
+            if let Ok(mut guard) = cache_lock.lock() {
+                *guard = Some(OrcaFbCache {
+                    fetched_at: Instant::now(),
+                    last_linked_paths: ov.linked_worktree_paths.clone(),
+                    last_main_fingerprints: ov.main_worktree_fingerprints.clone(),
+                    overview: ov.clone(),
+                    consecutive_misses: 0,
+                });
+            }
+            ov
+        }
+        Err(_) => {
+            if let Ok(mut guard) = cache_lock.lock() {
+                if let Some(c) = guard.as_mut() {
+                    if c.fetched_at.elapsed() <= ORCA_FB_GRACE_WINDOW && c.consecutive_misses < 1 {
+                        c.consecutive_misses = c.consecutive_misses.saturating_add(1);
+                        return decorate_overview_archive_and_projects(
+                            db,
+                            c.overview.clone(),
+                            projects,
+                        );
+                    }
+                    c.consecutive_misses = c.consecutive_misses.saturating_add(1);
+                    return OrcaOverview {
+                        cli_available: true,
+                        online: false,
+                        linked_worktree_paths: c.last_linked_paths.clone(),
+                        main_worktree_fingerprints: c.last_main_fingerprints.clone(),
+                        ..Default::default()
+                    };
+                }
+            }
+            OrcaOverview {
+                cli_available: true,
+                online: false,
+                ..Default::default()
+            }
+        }
+    }
+}
 
 pub fn get_orca_floating_ball_snapshot(
     db: &Database,
     cli_path_override: Option<&str>,
     projects: &[ProjectRecord],
 ) -> OrcaFloatingBallSnapshot {
-    let ov = get_orca_overview(db, cli_path_override, projects, false);
+    let ov = fetch_lightweight_orca_fb_overview(db, cli_path_override, projects);
     let (baseline, marks) = db.get_unread_watermarks().unwrap_or_default();
     snapshot_from_overview_at(ov, &baseline, &marks, now_unix_secs())
-}
-
-#[cfg(test)]
-pub(super) fn snapshot_from_overview(
-    ov: OrcaOverview,
-    baseline: &str,
-    marks: &HashMap<String, String>,
-) -> OrcaFloatingBallSnapshot {
-    snapshot_from_overview_at(ov, baseline, marks, now_unix_secs())
 }
 
 #[derive(Default)]
@@ -106,12 +275,50 @@ fn child_display_label(s: &OrcaAgentSession) -> String {
     raw.to_string()
 }
 
+fn is_untouched_bot_bootstrap_session(s: &OrcaAgentSession) -> bool {
+    let Some(bot) = s
+        .bot_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+    else {
+        return false;
+    };
+    if s.bot_latest_request
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|t| !t.is_empty())
+    {
+        return false;
+    }
+    let prompt = s.prompt.trim();
+    if prompt.eq_ignore_ascii_case("getting set up") {
+        return true;
+    }
+    s.is_bot_home && prompt.is_empty() && s.title.trim().eq_ignore_ascii_case(bot)
+}
+
 pub(super) fn snapshot_from_overview_at(
     ov: OrcaOverview,
     baseline: &str,
     marks: &HashMap<String, String>,
     now_ts: i64,
 ) -> OrcaFloatingBallSnapshot {
+    if !ov.online {
+        return OrcaFloatingBallSnapshot {
+            online: false,
+            from_cache: ov.from_cache,
+            live_count: 0,
+            working_count: 0,
+            waiting_count: 0,
+            blocked_count: 0,
+            unread_count: 0,
+            sessions: Vec::new(),
+            linked_worktree_paths: ov.linked_worktree_paths,
+            main_worktree_fingerprints: ov.main_worktree_fingerprints,
+        };
+    }
+
     let baseline_ts = parse_rfc3339_ts(baseline);
 
     // 1. Index visible, non-archived candidate sessions by paneKey and sessionId so
@@ -206,6 +413,62 @@ pub(super) fn snapshot_from_overview_at(
         }
     }
 
+    // 1b. Fold inline subagents (`ag.children`, e.g. `invoke_subagent` / Claude Agent / Codex
+    //     subagent nodes) into their owning parent session so live background subtasks never let
+    //     the parent appear idle and collapse the floating ball.
+    for (idx, s) in ov.sessions.iter().enumerate() {
+        if s.is_archived || folded_indices.contains(&idx) || s.children.is_empty() {
+            continue;
+        }
+        let summary = children_by_parent.entry(idx).or_default();
+        for child in &s.children {
+            if child.updated_ts > summary.latest_child_ts {
+                summary.latest_child_ts = child.updated_ts;
+            }
+            let child_blocked = child.state == "blocked" || child.state == "waiting";
+            let child_working = child.state == "working";
+            let label = child.title.trim().to_string();
+            if child_blocked || child_working {
+                summary.active_subagent_count += 1;
+                if child_blocked {
+                    summary.has_blocked_subagent = true;
+                }
+                if !label.is_empty() {
+                    summary.active_subagent_titles.push(label);
+                }
+                if child.updated_ts > 0 {
+                    if let Some(started) =
+                        chrono::DateTime::from_timestamp(child.updated_ts, 0).map(|dt| dt.to_rfc3339())
+                    {
+                        if earlier_rfc3339(summary.earliest_active_started_at.as_deref(), &started) {
+                            summary.earliest_active_started_at = Some(started);
+                        }
+                    }
+                }
+                if summary.active_tool_name.is_none() {
+                    summary.active_tool_name = child.tool_name.clone();
+                }
+                summary.failure = None;
+                continue;
+            }
+            let child_err = is_error_outcome(child.outcome.as_deref());
+            if child_err
+                && summary.active_subagent_count == 0
+                && child.updated_ts > s.updated_ts
+                && summary
+                    .failure
+                    .as_ref()
+                    .is_none_or(|prev| child.updated_ts > prev.updated_ts)
+            {
+                summary.failure = Some(ChildFailureBubble {
+                    is_error: true,
+                    updated_ts: child.updated_ts,
+                    title: label,
+                });
+            }
+        }
+    }
+
     let mut live_count = 0usize;
     let mut working_count = 0usize;
     let mut waiting_count = 0usize;
@@ -227,8 +490,9 @@ pub(super) fn snapshot_from_overview_at(
         let is_working = !is_blocked && (own_working || active_subagent_count > 0);
         let is_live = is_blocked || is_working;
 
-        // Drop hidden/unlisted sessions or orphan folded children once they are idle.
-        if !is_live && (s.unlisted || s.folded_child) {
+        // Drop hidden/unlisted sessions, orphan folded children, and untouched Bot Home
+        // bootstrap welcome sessions once they are idle.
+        if !is_live && (s.unlisted || s.folded_child || is_untouched_bot_bootstrap_session(s)) {
             continue;
         }
 
@@ -262,27 +526,26 @@ pub(super) fn snapshot_from_overview_at(
         let dismissed = seen_ts("orca-dismiss");
         let is_dismissed = dismissed > 0 && dismissed >= effective_updated_ts;
         let effective_seen = baseline_ts.max(seen_ts("orca"));
+        let within_24h = effective_updated_ts > 0
+            && (now_ts <= 0 || now_ts.saturating_sub(effective_updated_ts) <= 24 * 3600);
         let unread = !is_live
             && !is_dismissed
+            && within_24h
             && (s.unread || bubbled_failure.is_some())
             && effective_updated_ts > effective_seen;
 
-        if !is_live && is_error && is_dismissed {
+        if !is_live && !unread {
             continue;
         }
 
-        // Question / decision detection (`needs_reply` -> "待回复" / "待拍板") within 24h,
-        // matching T3 Code's zero-token heuristic over `lastAssistantMessage`.
-        let within_24h = effective_updated_ts > 0
-            && (now_ts <= 0 || now_ts.saturating_sub(effective_updated_ts) <= 24 * 3600);
-        let needs_reply = !is_live
+        // Question / decision detection (`needs_reply` -> "待回复") only elevates active unread
+        // completions; once seen or marked read, the session clears cleanly without sticking.
+        let needs_reply = unread
             && !is_error
             && !is_interrupted
-            && !is_dismissed
-            && within_24h
             && !s.last_assistant_message.trim().is_empty()
             && assistant_reply_looks_like_question(&s.last_assistant_message);
-        let is_sticky_issue = (!is_live && is_error && !is_dismissed) || needs_reply;
+        let is_sticky_issue = false;
 
         if is_live {
             live_count += 1;

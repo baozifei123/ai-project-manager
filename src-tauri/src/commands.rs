@@ -2071,6 +2071,10 @@ pub async fn mark_agent_sessions_read(
         let low = id.trim().to_ascii_lowercase();
         low.starts_with("orca:") || low.starts_with("orca-dismiss:")
     });
+    let touches_t3 = ids.iter().any(|id| {
+        let low = id.trim().to_ascii_lowercase();
+        low.starts_with("t3:") || low.starts_with("t3-dismiss:")
+    });
     let db = db.inner().clone();
     let ov = run_blocking(move || {
         let now = chrono::Utc::now().to_rfc3339();
@@ -2081,7 +2085,11 @@ pub async fn mark_agent_sessions_read(
         Ok(ov)
     })
     .await?;
+    let _ = app.emit("unread-watermarks-changed", ());
     let _ = app.emit("agent-stealth-changed", ());
+    if touches_t3 {
+        let _ = app.emit("t3-state-changed", ());
+    }
     if touches_orca {
         let _ = app.emit("orca-state-changed", ());
     }
@@ -2103,7 +2111,9 @@ pub async fn mark_all_agent_sessions_read(
         Ok(ov)
     })
     .await?;
+    let _ = app.emit("unread-watermarks-changed", ());
     let _ = app.emit("agent-stealth-changed", ());
+    let _ = app.emit("t3-state-changed", ());
     let _ = app.emit("orca-state-changed", ());
     Ok(ov)
 }
@@ -2536,6 +2546,11 @@ pub fn toggle_main_window_cmd(app: AppHandle) {
 #[tauri::command]
 pub fn is_main_window_visible(app: AppHandle) -> bool {
     crate::main_window_is_open(&app)
+}
+
+#[tauri::command]
+pub fn is_orca_foreground() -> bool {
+    crate::desktop_events::is_orca_foreground()
 }
 
 #[tauri::command]

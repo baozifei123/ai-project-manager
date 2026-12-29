@@ -2263,6 +2263,7 @@ pub fn run() {
             commands::launch_claude_background_task,
             commands::toggle_main_window_cmd,
             commands::is_main_window_visible,
+            commands::is_orca_foreground,
             commands::get_spotlight_shortcut_status,
             commands::open_spotlight_window,
             commands::hide_spotlight_window,

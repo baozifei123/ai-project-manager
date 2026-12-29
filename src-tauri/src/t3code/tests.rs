@@ -454,7 +454,9 @@ fn test_floating_ball_aggregates_live_subagents_and_suppresses_false_completion(
     assert_eq!(parent.started_at.as_ref(), Some(&start));
     assert_eq!(parent.hosted_native_ids, ["Native-ID"]);
     assert_eq!(snap.hosted_native_ids, ["native-id"]);
-    assert_eq!(snapshot(false).live_count, 0);
+    let offline_snap = snapshot(false);
+    assert_eq!(offline_snap.live_count, 0);
+    assert!(offline_snap.sessions.is_empty());
 
     conn.execute(
         "UPDATE orchestration_v2_projection_runtime_requests SET created_at=?1",
@@ -553,7 +555,18 @@ fn test_t3_subagent_interruption_windows_and_live_sibling() {
         [],
     )
     .unwrap();
+    // Plain failed subagent older than 24h is no longer sticky and expires cleanly.
+    assert!(snapshot().sessions.is_empty());
+    // Only rate_limited stays sticky past 24h (up to 72h / resetAt + 24h).
+    conn.execute(
+        r#"INSERT INTO orchestration_v2_projection_turn_items VALUES
+            ('child',NULL,'error','failed',?1,'{"failure":{"class":"usage_limit","message":"Out of credits"}}')"#,
+        [&older],
+    )
+    .unwrap();
     let sticky = snapshot();
+    assert_eq!(sticky.sessions.len(), 1);
+    assert_eq!(sticky.sessions[0].state, "rate_limited");
     assert!(sticky.sessions[0].is_sticky_issue && !sticky.sessions[0].is_unread);
     conn.execute(
         "UPDATE orchestration_v2_projection_subagents SET origin='provider_native'",
@@ -1486,11 +1499,12 @@ fn test_pending_background_tasks_waiting_suppresses_unread_and_protects_overview
     assert!(s_wf.is_live && !s_wf.is_unread);
     assert_eq!(s_wf.waiting_task_title.as_deref(), Some("ci-check"));
 
-    // Offline T3 must not keep stale waiting sessions live.
+    // Offline T3 clears all floating ball sessions cleanly without keeping stale ghosts.
     let offline =
         query_t3_floating_ball_snapshot_from_conn(&conn, false, &baseline, &HashMap::new())
             .unwrap();
-    assert_eq!((offline.live_count, offline.waiting_count), (0, 0));
+    assert_eq!((offline.live_count, offline.waiting_count, offline.unread_count), (0, 0, 0));
+    assert!(offline.sessions.is_empty());
 
     // Project strip reflects `waiting` status for awaited threads.
     let strip = query_project_threads(&conn, "p1").unwrap();

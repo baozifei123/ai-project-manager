@@ -1,5 +1,5 @@
 import type {
-  AiEngine, AppSettings, CodexFloatingBallSession, FloatingBallThemeMode,
+  AiEngine, AppSettings, CodexFloatingBallSession, FloatingBallDisplayMode, FloatingBallThemeMode,
   OrcaFloatingBallSession, OrcaFloatingBallSnapshot,
 } from "../types";
 import { isHostedByOrca } from "./unifiedRadar";
@@ -74,8 +74,8 @@ export function orcaBallStatus(
     (o.state === "failed" ||
       ["error", "failed"].includes(o.outcome?.toLowerCase() ?? ""));
   const isInterrupted = !isLive && !isErr && o.state === "interrupted";
-  const needsReply = !isLive && !isErr && !isInterrupted && Boolean(o.needsReply);
-  const isStickyIssue = !isLive && (Boolean(o.isStickyIssue) || isErr || needsReply);
+  const isUnread = !isLive && o.unread;
+  const needsReply = isUnread && !isErr && !isInterrupted && Boolean(o.needsReply);
   return {
     state: isBlocked
       ? "blocked"
@@ -87,8 +87,8 @@ export function orcaBallStatus(
       ? "interrupted"
       : "completed",
     isLive,
-    isUnread: !isLive && o.unread,
-    isStickyIssue,
+    isUnread,
+    isStickyIssue: false,
     needsReply,
   };
 }
@@ -136,8 +136,7 @@ export type FloatingBallSessionKind =
   | "needs_reply"
   | "unread"
   | "working"
-  | "waiting"
-  | "pending_decision";
+  | "waiting";
 
 export function formatResetClock(
   resetAt?: string | null,
@@ -191,9 +190,6 @@ export function classifyFloatingBallSession(
     if (s.needsReply) return "needs_reply";
     return "unread";
   }
-  if (s.needsReply && s.isStickyIssue) {
-    return "pending_decision";
-  }
   return "working";
 }
 
@@ -219,9 +215,118 @@ export function floatingBallSessionRank(
       return 6;
     case "waiting":
       return 7;
-    case "pending_decision":
-      return 8;
   }
+}
+
+const URGENT_ALERT_KINDS = new Set<FloatingBallSessionKind>([
+  "blocked",
+  "rate_limit_ready",
+  "failed",
+  "interrupted",
+  "needs_reply",
+  "unread",
+]);
+
+export function collectFloatingBallUrgentKeys<
+  T extends FloatingBallSessionLike & { engine: AiEngine; id: string }
+>(sessions: readonly T[], nowMs: number = Date.now()): Set<string> {
+  const keys = new Set<string>();
+  for (const s of sessions) {
+    const kind = classifyFloatingBallSession(s, nowMs);
+    if (URGENT_ALERT_KINDS.has(kind)) {
+      keys.add(`${s.engine}:${s.id}:${kind}`);
+    }
+  }
+  return keys;
+}
+
+/**
+ * Returns true iff `nextKeys` introduces at least one urgent alert not already present in
+ * `prevKeys`. Decreasing counts or resolved items never trigger auto-unsnooze.
+ */
+export function hasNewFloatingBallUrgentAlert(
+  prevKeys: ReadonlySet<string>,
+  nextKeys: ReadonlySet<string>
+): boolean {
+  for (const key of nextKeys) {
+    if (!prevKeys.has(key)) return true;
+  }
+  return false;
+}
+
+/**
+ * Determines whether the floating ball should remain auto-expanded when not hovered.
+ * Never auto-hides while tasks, subtasks, or unread items exist — even when Orca is in
+ * the foreground (foreground silence applies only to duplicate desktop toast notifications).
+ */
+export function shouldAutoExpandFloatingBall(params: {
+  displayMode: FloatingBallDisplayMode;
+  snoozedCollapsed: boolean;
+  notableSessions: readonly { engine: AiEngine }[];
+}): boolean {
+  if (params.snoozedCollapsed) return false;
+  if (params.displayMode === "always") return true;
+  return params.displayMode === "active" && params.notableSessions.length > 0;
+}
+
+function normalizeOrcaWorktreeKey(
+  worktreeId?: string | null,
+  worktreePath?: string | null
+): string | null {
+  const id = worktreeId?.trim();
+  if (id) return id.toLowerCase();
+  const p = worktreePath?.trim().replace(/[\\/]+$/, "");
+  return p ? p.replace(/\//g, "\\").toLowerCase() : null;
+}
+
+/**
+ * Returns the `orca worktree set --read` selector when marking `target` read leaves zero
+ * remaining unread Orca sessions in the same worktree.
+ */
+export function resolveOrcaWorktreeReadSelector(
+  target: {
+    engine: AiEngine;
+    id: string;
+    orcaWorktreeId?: string | null;
+    orcaWorktreePath?: string | null;
+  },
+  allSessions: readonly {
+    engine: AiEngine;
+    id: string;
+    isUnread?: boolean;
+    orcaWorktreeId?: string | null;
+    orcaWorktreePath?: string | null;
+  }[]
+): string | null {
+  if (target.engine !== "orca") return null;
+  const targetKey = normalizeOrcaWorktreeKey(
+    target.orcaWorktreeId,
+    target.orcaWorktreePath
+  );
+  if (!targetKey) return null;
+  const hasOtherUnreadInWorktree = allSessions.some((s) => {
+    if (s.engine !== "orca" || s.id === target.id || !s.isUnread) return false;
+    return (
+      normalizeOrcaWorktreeKey(s.orcaWorktreeId, s.orcaWorktreePath) ===
+      targetKey
+    );
+  });
+  if (hasOtherUnreadInWorktree) return null;
+  const rawId = target.orcaWorktreeId?.trim();
+  if (rawId) {
+    const knownPrefix = [
+      "id:",
+      "identity:",
+      "folder:",
+      "path:",
+      "name:",
+      "branch:",
+      "issue:",
+    ].some((p) => rawId.startsWith(p));
+    return knownPrefix ? rawId : `id:${rawId}`;
+  }
+  const rawPath = target.orcaWorktreePath?.trim();
+  return rawPath ? `path:${rawPath}` : null;
 }
 
 export function sortFloatingBallSessions<T extends FloatingBallSessionLike>(
@@ -325,13 +430,6 @@ export function floatingBallRowPresentation(
         dotClass: "bg-rose-400",
         actionClass: "text-rose-600 dark:text-rose-300",
         actionLabel: "去查看",
-      };
-    case "pending_decision":
-      return {
-        kind,
-        dotClass: "bg-amber-400/70",
-        actionClass: "text-amber-700/80 dark:text-amber-200/75",
-        actionLabel: "待拍板",
       };
     case "waiting":
       return {
@@ -475,8 +573,6 @@ export function floatingBallStatusSublabel(
         label: s.markedUnreadAt ? "标记未读" : "刚完成",
         toneClass: row.actionClass,
       };
-    case "pending_decision":
-      return { label: "待拍板", toneClass: row.actionClass };
     case "waiting": {
       const elapsed = formatElapsedCompact(s.startedAt, nowMs);
       const count = s.waitingTaskCount ?? 0;
@@ -500,6 +596,62 @@ export function floatingBallStatusSublabel(
         label: elapsed ? `运行 ${elapsed}` : "运行中",
         toneClass: row.actionClass,
       };
+    }
+  }
+}
+
+/**
+ * Minimal right-aligned status tag for compact 1-line Floating Ball rows.
+ */
+export function floatingBallCompactStatusTag(
+  s: FloatingBallSessionLike,
+  nowMs: number = Date.now()
+): { label: string; toneClass: string } {
+  const row = floatingBallRowPresentation(s, nowMs);
+  switch (row.kind) {
+    case "blocked":
+      return { label: "待确认", toneClass: row.actionClass };
+    case "rate_limit_ready":
+      return { label: "可重试", toneClass: row.actionClass };
+    case "rate_limited": {
+      const resetInfo = formatResetClock(s.resetAt, nowMs);
+      return {
+        label: resetInfo ? `受限 ${resetInfo.clockText}` : "受限",
+        toneClass: row.actionClass,
+      };
+    }
+    case "failed":
+      return { label: "出错", toneClass: row.actionClass };
+    case "interrupted":
+      return { label: "中断", toneClass: row.actionClass };
+    case "needs_reply":
+      return { label: "待回复", toneClass: row.actionClass };
+    case "unread":
+      return {
+        label: s.markedUnreadAt ? "未读" : "完成",
+        toneClass: row.actionClass,
+      };
+    case "waiting": {
+      const elapsed = formatElapsedCompact(s.startedAt, nowMs);
+      return {
+        label: elapsed ? `等待 ${elapsed}` : "等待",
+        toneClass: row.actionClass,
+      };
+    }
+    case "working": {
+      const elapsed = formatElapsedCompact(s.startedAt, nowMs);
+      const count = s.activeSubagentCount ?? 0;
+      if (count > 0) {
+        const prefix = count > 1 ? `子代理×${count}` : "子代理";
+        return {
+          label: elapsed ? `${prefix} · ${elapsed}` : prefix,
+          toneClass: "text-[var(--fb-text-muted)]",
+        };
+      }
+      if (elapsed) {
+        return { label: elapsed, toneClass: "text-[var(--fb-text-muted)]" };
+      }
+      return { label: "运行中", toneClass: "text-[var(--fb-text-muted)]" };
     }
   }
 }

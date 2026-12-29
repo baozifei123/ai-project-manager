@@ -1059,6 +1059,27 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
 
     let now = Utc::now();
     let cutoff_24h = (now - chrono::Duration::hours(24)).to_rfc3339();
+    let cutoff_72h = (now - chrono::Duration::hours(72)).to_rfc3339();
+
+    if !server_online {
+        let mut providers = Vec::new();
+        let _ = search_export::provider_contexts_and_ids(conn, &mut providers);
+        let hosted_native_ids: HashSet<String> = providers
+            .into_iter()
+            .filter(|p| p.active || p.updated >= cutoff_72h)
+            .map(|p| p.native.to_lowercase())
+            .collect();
+        return Ok(T3FloatingBallSnapshot {
+            server_online: false,
+            live_count: 0,
+            working_count: 0,
+            waiting_count: 0,
+            blocked_count: 0,
+            unread_count: 0,
+            sessions: Vec::new(),
+            hosted_native_ids: hosted_native_ids.into_iter().collect(),
+        });
+    }
 
     // 1. Latest pending runtime request timestamp per thread (approvals / user_input).
     // NOTE: A pending request ONLY marks a thread as `blocked` when the thread ALSO has an
@@ -1084,7 +1105,6 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
     // 2b. Batch-load structured failure details (`usage_limit`, `resetAt`, `message`) for
     // recent failed runs so floating ball can distinguish rate-limited runs and keep them
     // persistently visible until resolved or explicitly dismissed.
-    let cutoff_72h = (now - chrono::Duration::hours(72)).to_rfc3339();
     let (failure_by_run_id, failure_by_thread_id) = load_t3_failure_details(conn, &cutoff_72h);
 
     let subagents = load_t3_subagents(
@@ -1347,40 +1367,9 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             });
         let is_unread = is_run_unread || manual_unread_at.is_some();
 
-        // Unresolved `failed` / `usage_limit` runs stay persistently visible in the floating ball
-        // (up to 72h) even after the user peeks at T3 or clicks "mark all read", clearing only when
-        // a new run starts, the thread is settled/archived, or the user explicitly dismisses it.
-        let is_sticky_failed = !is_blocked
-            && !is_running
-            && run_st == "failed"
-            && !run_completed_at.is_empty()
-            && ts_gte(run_completed_at, &cutoff_72h)
-            && !is_dismissed;
-
-        // Genuine decision questions (`needs_reply`) also stay persistently visible for up to 24h
-        // after the user peeks into T3 ("待拍板"), clearing only when they reply (new run),
-        // settle/archive, or click ✓/× (`t3-dismiss:<tid>`).
-        let candidate_completed_question = !is_blocked
-            && !is_running
-            && !is_dismissed
-            && run_st == "completed"
-            && !run_completed_at.is_empty()
-            && ts_gte(run_completed_at, &cutoff_24h);
-        let needs_reply = if candidate_completed_question {
-            load_latest_assistant_reply_text(conn, &thread_id, run_id)
-                .map(|txt| assistant_reply_looks_like_question(&txt))
-                .unwrap_or(false)
-        } else {
-            false
-        };
-        let is_sticky_issue = is_sticky_failed || needs_reply;
-
-        if !is_blocked && !is_running && !is_unread && !is_sticky_issue {
-            continue;
-        }
-
         let failure_detail = if let Some(f) = bubbled {
-            latest_run_by_thread.get(&f.child_id)
+            latest_run_by_thread
+                .get(&f.child_id)
                 .and_then(|run| failure_by_run_id.get(&run.run_id))
                 .or_else(|| failure_by_thread_id.get(&f.child_id))
         } else if !is_running && run_st == "failed" {
@@ -1395,6 +1384,48 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             None
         };
         let is_rate_limited = failure_detail.is_some_and(|d| d.is_rate_limited);
+
+        // Only unresolved `rate_limited` runs remain sticky past read (up to 24h after `resetAt`,
+        // or 72h when `resetAt` is absent). Plain `failed` runs follow the standard 24h unread
+        // lifecycle so viewing or marking read clears them cleanly.
+        let rate_limit_within_window = if is_rate_limited {
+            if let Some(reset_ms) = failure_detail
+                .and_then(|d| d.reset_at.as_deref())
+                .and_then(parse_rfc3339_epoch_ms)
+            {
+                now.timestamp_millis() <= reset_ms + 24 * 3600 * 1000
+                    || ts_gte(run_completed_at, &cutoff_24h)
+            } else {
+                ts_gte(run_completed_at, &cutoff_72h)
+            }
+        } else {
+            false
+        };
+        let is_sticky_issue = !is_blocked
+            && !is_running
+            && run_st == "failed"
+            && is_rate_limited
+            && !run_completed_at.is_empty()
+            && rate_limit_within_window
+            && !is_dismissed;
+
+        // Question / decision detection (`needs_reply` -> "待回复") only highlights unread
+        // completions; once seen or marked read, the session clears cleanly without sticking.
+        let candidate_completed_question = is_unread
+            && !is_blocked
+            && !is_running
+            && run_st == "completed";
+        let needs_reply = if candidate_completed_question {
+            load_latest_assistant_reply_text(conn, &thread_id, run_id)
+                .map(|txt| assistant_reply_looks_like_question(&txt))
+                .unwrap_or(false)
+        } else {
+            false
+        };
+
+        if !is_blocked && !is_running && !is_unread && !is_sticky_issue {
+            continue;
+        }
 
         let (state, is_live) = if is_blocked {
             blocked_count += 1;

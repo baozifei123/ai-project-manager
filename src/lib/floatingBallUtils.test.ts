@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   ballTransitionNotice,
   classifyFloatingBallSession,
+  collectFloatingBallUrgentKeys,
   countFloatingBallEngines,
   extractSessionProjectLabel,
+  floatingBallCompactStatusTag,
   floatingBallEngineLabel,
   floatingBallEngines,
   floatingBallEngineTag,
@@ -12,11 +14,14 @@ import {
   floatingBallStatusSublabel,
   formatElapsedCompact,
   formatResetClock,
+  hasNewFloatingBallUrgentAlert,
   nativeCodexSessions,
   orcaBallStatus,
   reconcileFloatingBallSessions,
   resolveFloatingBallCollapsedTone,
   resolveFloatingBallThemeTarget,
+  resolveOrcaWorktreeReadSelector,
+  shouldAutoExpandFloatingBall,
   sortFloatingBallSessions,
   type FloatingBallSessionLike,
 } from "./floatingBallUtils";
@@ -81,18 +86,21 @@ describe("floatingBallUtils", () => {
     expect(orca("done")).toMatchObject({ isLive: false, state: "completed" });
     expect(floatingBallStatusSublabel(orca("done")).label).toBe("刚完成");
     expect(orca("done", "ERROR", false)).toMatchObject({
-      isLive: false, isStickyIssue: true, state: "failed",
+      isLive: false, isUnread: false, isStickyIssue: false, state: "failed",
     });
-    expect(classifyFloatingBallSession(orca("done", "failed"))).toBe("failed");
+    expect(classifyFloatingBallSession(orca("done", "failed", true))).toBe("failed");
     expect(classifyFloatingBallSession(
       mk({ id: "oi", engine: "orca", ...orcaBallStatus({ state: "interrupted", outcome: "cancellation", unread: true }) })
     )).toBe("interrupted");
     expect(classifyFloatingBallSession(
-      mk({ id: "or", engine: "orca", ...orcaBallStatus({ state: "done", outcome: "success", unread: true, needsReply: true, isStickyIssue: true }) })
+      mk({ id: "or", engine: "orca", ...orcaBallStatus({ state: "done", outcome: "success", unread: true, needsReply: true }) })
     )).toBe("needs_reply");
-    expect(classifyFloatingBallSession(
-      mk({ id: "op", engine: "orca", ...orcaBallStatus({ state: "done", outcome: "success", unread: false, needsReply: true, isStickyIssue: true }) })
-    )).toBe("pending_decision");
+    // Once read, Orca needsReply no longer stays sticky.
+    expect(orcaBallStatus({ state: "done", outcome: "success", unread: false, needsReply: true })).toMatchObject({
+      isUnread: false,
+      isStickyIssue: false,
+      needsReply: false,
+    });
     expect(floatingBallRowPresentation(mk({ id: "c", engine: "codex" })).dotClass)
       .toBe("bg-amber-400");
   });
@@ -293,22 +301,46 @@ describe("floatingBallUtils", () => {
     ).toBe("15m");
   });
 
-  it("downgrades seen sticky needs_reply to calm pending_decision ranked after working", () => {
-    const working = mk({ id: "w", state: "working", isLive: true });
-    const seenDecision = mk({
-      id: "dec",
-      state: "completed",
-      isLive: false,
-      isUnread: false,
-      isStickyIssue: true,
-      needsReply: true,
-    });
-    expect(classifyFloatingBallSession(seenDecision)).toBe("pending_decision");
-    expect(floatingBallRowPresentation(seenDecision).actionLabel).toBe("待拍板");
-    expect(sortFloatingBallSessions([seenDecision, working]).map((x) => x.id)).toEqual([
-      "w",
-      "dec",
-    ]);
+  it("only unsnoozes on newly arrived or escalated urgent alerts, never on decreasing counts", () => {
+    const now = Date.parse("2026-12-17T06:00:00Z");
+    const a = mk({ id: "a", engine: "orca", state: "completed", isLive: false, isUnread: true });
+    const b = mk({ id: "b", engine: "t3", state: "completed", isLive: false, isUnread: true });
+    const w = mk({ id: "w", engine: "orca", state: "working", isLive: true });
+
+    const prev = collectFloatingBallUrgentKeys([a, b, w], now);
+    expect([...prev].sort()).toEqual(["orca:a:unread", "t3:b:unread"]);
+
+    // Count drops 2 -> 1 (user cleared `a`): must NOT unsnooze
+    const fewer = collectFloatingBallUrgentKeys([b, w], now);
+    expect(hasNewFloatingBallUrgentAlert(prev, fewer)).toBe(false);
+
+    // Same urgent set + new background working item: must NOT unsnooze
+    const extraWorking = collectFloatingBallUrgentKeys(
+      [b, w, mk({ id: "w2", engine: "codex", state: "working", isLive: true })],
+      now
+    );
+    expect(hasNewFloatingBallUrgentAlert(fewer, extraWorking)).toBe(false);
+
+    // Existing working item escalates to blocked: MUST unsnooze
+    const escalated = collectFloatingBallUrgentKeys(
+      [b, { ...w, state: "blocked" }],
+      now
+    );
+    expect(hasNewFloatingBallUrgentAlert(fewer, escalated)).toBe(true);
+  });
+
+  it("formats compact 1-line status tags across all floating ball states", () => {
+    const now = Date.parse("2026-12-17T06:00:00Z");
+    expect(floatingBallCompactStatusTag(mk({ id: "1", state: "blocked", isLive: true }), now).label).toBe("待确认");
+    expect(floatingBallCompactStatusTag(mk({ id: "2", state: "failed", isLive: false, isUnread: true }), now).label).toBe("出错");
+    expect(floatingBallCompactStatusTag(mk({ id: "3", state: "interrupted", isLive: false, isUnread: true }), now).label).toBe("中断");
+    expect(floatingBallCompactStatusTag(mk({ id: "4", state: "completed", isLive: false, isUnread: true, needsReply: true }), now).label).toBe("待回复");
+    expect(floatingBallCompactStatusTag(mk({ id: "5", state: "completed", isLive: false, isUnread: true }), now).label).toBe("完成");
+    expect(floatingBallCompactStatusTag(mk({ id: "6", state: "working", isLive: true, startedAt: "2026-12-17T05:56:00Z" }), now).label).toBe("4m");
+    expect(floatingBallCompactStatusTag(mk({ id: "6b", state: "working", isLive: true, activeSubagentCount: 1, startedAt: "2026-12-17T05:56:00Z" }), now).label).toBe("子代理 · 4m");
+    expect(floatingBallCompactStatusTag(mk({ id: "6c", state: "working", isLive: true, activeSubagentCount: 2, startedAt: "2026-12-17T05:56:00Z" }), now).label).toBe("子代理×2 · 4m");
+    expect(floatingBallCompactStatusTag(mk({ id: "7", state: "waiting", isLive: true, startedAt: "2026-12-17T05:56:00Z" }), now).label).toBe("等待 4m");
+    expect(floatingBallCompactStatusTag(mk({ id: "8", state: "rate_limited", isLive: false, isStickyIssue: true, resetAt: "2026-12-17T05:00:00Z" }), now).label).toBe("可重试");
   });
 
   it("extracts project leaf labels and resolves independent floating ball theme modes", () => {
@@ -397,14 +429,6 @@ describe("floatingBallUtils", () => {
       startedAt: "2026-12-17T05:56:00Z",
     });
     const working = mk({ id: "work1", state: "working", isLive: true });
-    const pendingDecision = mk({
-      id: "dec1",
-      state: "completed",
-      isLive: false,
-      isUnread: false,
-      isStickyIssue: true,
-      needsReply: true,
-    });
 
     expect(classifyFloatingBallSession(waiting, now)).toBe("waiting");
     // Even if stale flags existed, live waiting never degrades into unread/needs_reply
@@ -425,8 +449,8 @@ describe("floatingBallUtils", () => {
     ).toBe("等待中 · 后台任务");
 
     expect(
-      sortFloatingBallSessions([pendingDecision, waiting, working], now).map((x) => x.id)
-    ).toEqual(["work1", "wait1", "dec1"]);
+      sortFloatingBallSessions([waiting, working], now).map((x) => x.id)
+    ).toEqual(["work1", "wait1"]);
   });
 
   it("freezes row order and membership while hovered, updating statuses in place until unfrozen", () => {
@@ -452,5 +476,76 @@ describe("floatingBallUtils", () => {
     // Once unfrozen (pointer left), order and membership flush to latest snapshot
     const unfrozenResult = reconcileFloatingBallSessions(frozenResult, latest, false);
     expect(unfrozenResult.map((x) => x.id)).toEqual(["c", "a"]);
+  });
+
+  it("keeps active mode expanded whenever notable sessions exist unless manually snoozed", () => {
+    const orcaOnly = [{ engine: "orca" as const }];
+
+    expect(
+      shouldAutoExpandFloatingBall({
+        displayMode: "active",
+        snoozedCollapsed: false,
+        notableSessions: orcaOnly,
+      })
+    ).toBe(true);
+
+    expect(
+      shouldAutoExpandFloatingBall({
+        displayMode: "active",
+        snoozedCollapsed: true,
+        notableSessions: orcaOnly,
+      })
+    ).toBe(false);
+
+    expect(
+      shouldAutoExpandFloatingBall({
+        displayMode: "active",
+        snoozedCollapsed: false,
+        notableSessions: [],
+      })
+    ).toBe(false);
+
+    expect(
+      shouldAutoExpandFloatingBall({
+        displayMode: "always",
+        snoozedCollapsed: false,
+        notableSessions: [],
+      })
+    ).toBe(true);
+  });
+
+  it("only resolves Orca worktree read selector when no sibling unread session remains", () => {
+    const s1 = {
+      engine: "orca" as const,
+      id: "s1",
+      isUnread: true,
+      orcaWorktreeId: "folder:bot-1",
+      orcaWorktreePath: "C:\\bots\\bot-1",
+    };
+    const s2 = {
+      engine: "orca" as const,
+      id: "s2",
+      isUnread: true,
+      orcaWorktreeId: "folder:bot-1",
+      orcaWorktreePath: "C:\\bots\\bot-1",
+    };
+    // Sibling unread still exists -> do not clear worktree sidebar dot yet
+    expect(resolveOrcaWorktreeReadSelector(s1, [s1, s2])).toBeNull();
+    // Last unread in folder worktree -> return folder:<id> selector
+    expect(resolveOrcaWorktreeReadSelector(s1, [s1])).toBe("folder:bot-1");
+    // Raw git worktree ID without prefix gets `id:` prefix
+    expect(
+      resolveOrcaWorktreeReadSelector(
+        { engine: "orca", id: "g1", orcaWorktreeId: "repo1::E:\\code\\app" },
+        []
+      )
+    ).toBe("id:repo1::E:\\code\\app");
+    // Non-Orca engine returns null
+    expect(
+      resolveOrcaWorktreeReadSelector(
+        { engine: "t3", id: "t1", orcaWorktreeId: "folder:x" },
+        []
+      )
+    ).toBeNull();
   });
 });

@@ -33,12 +33,14 @@ pub fn invalidate_orca_caches() {
     if let Ok(mut g) = REPO_CACHE.lock() {
         *g = None;
     }
+    super::floating_ball::invalidate_orca_floating_ball_cache();
 }
 
 pub fn invalidate_orca_overview_cache() {
     if let Ok(mut g) = OVERVIEW_CACHE.lock() {
         *g = None;
     }
+    super::floating_ball::invalidate_orca_floating_ball_cache();
 }
 
 pub fn fetch_orca_repos(
@@ -213,6 +215,7 @@ fn build_offline_overview(
                     branch: r.branch.clone(),
                     workspace_kind: r.workspace_kind.clone(),
                     bot_name: r.bot_name.clone(),
+                    is_bot_home: false,
                     parent_worktree_id: r.parent_worktree_id.clone(),
                     child_worktree_ids: Vec::new(),
                     is_main_worktree: r.is_main_worktree,
@@ -233,8 +236,8 @@ fn build_offline_overview(
                 entry.last_activity_ts = r.updated_ts;
             }
         }
-        // When offline, do not claim a session is actively running.
-        let offline_state = if r.state == "working" {
+        // When offline, do not claim a session is actively running or blocked.
+        let offline_state = if matches!(r.state.as_str(), "working" | "blocked" | "waiting") {
             "done".to_string()
         } else {
             r.state
@@ -258,6 +261,7 @@ fn build_offline_overview(
             worktree_name: wt_name,
             workspace_kind: r.workspace_kind,
             bot_name: r.bot_name,
+            is_bot_home: false,
             is_main_worktree: r.is_main_worktree,
             repo_id,
             repo_name,
@@ -320,7 +324,7 @@ fn build_offline_overview(
     decorate_overview_archive_and_projects(db, overview, projects)
 }
 
-fn decorate_overview_archive_and_projects(
+pub(super) fn decorate_overview_archive_and_projects(
     db: &Database,
     mut overview: OrcaOverview,
     projects: &[ProjectRecord],
@@ -403,6 +407,7 @@ fn decorate_overview_archive_and_projects(
                 title: s.title.clone(),
                 prompt: s.prompt.clone(),
                 updated_ts: s.updated_ts,
+                is_working: s.state == "working",
             });
         }
     }
@@ -543,6 +548,10 @@ pub(crate) fn parse_worktree_ps_result(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let is_bot_home = wt
+            .get("botHome")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let parent_worktree_id = wt
             .get("parentWorktreeId")
             .and_then(Value::as_str)
@@ -607,6 +616,7 @@ pub(crate) fn parse_worktree_ps_result(
             });
 
         let agents_arr = wt.get("agents").and_then(Value::as_array);
+        let agents_len = agents_arr.map_or(0, Vec::len);
         let mut agent_count = 0usize;
 
         if let Some(agents) = agents_arr {
@@ -682,34 +692,49 @@ pub(crate) fn parse_worktree_ps_result(
                     .unwrap_or("unknown")
                     .to_string();
 
-                let raw_state = ag
+                let activity_status = ag
+                    .get("activity")
+                    .and_then(|a| a.get("status"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let main_state = ag
                     .get("mainAgent")
                     .and_then(|m| m.get("state"))
                     .and_then(Value::as_str)
-                    .or_else(|| ag.get("state").and_then(Value::as_str))
-                    .unwrap_or("done")
+                    .unwrap_or("")
                     .to_ascii_lowercase();
-                let state = match raw_state.as_str() {
-                    "working" | "running" | "in_progress" => "working".to_string(),
-                    "blocked" => "blocked".to_string(),
-                    "waiting" | "awaiting_input" | "needs_input" => "waiting".to_string(),
-                    _ => "done".to_string(),
+                let top_state = ag
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let state_sources = [main_state.as_str(), top_state.as_str(), activity_status.as_str()];
+                let state = if state_sources.contains(&"blocked") {
+                    "blocked".to_string()
+                } else if state_sources
+                    .iter()
+                    .any(|s| matches!(*s, "waiting" | "awaiting_input" | "needs_input"))
+                {
+                    "waiting".to_string()
+                } else if state_sources
+                    .iter()
+                    .any(|s| matches!(*s, "working" | "running" | "in_progress"))
+                {
+                    "working".to_string()
+                } else {
+                    "done".to_string()
                 };
                 let outcome = ag
                     .get("mainAgent")
                     .and_then(|m| m.get("outcome"))
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                let activity_status = ag
-                    .get("activity")
-                    .and_then(|a| a.get("status"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
                 let interrupted = ag
                     .get("interrupted")
                     .and_then(Value::as_bool)
                     .unwrap_or(false)
-                    || activity_status.eq_ignore_ascii_case("interrupted");
+                    || activity_status == "interrupted";
                 let state_started_at = normalize_ts_rfc3339(
                     ag.get("mainAgent")
                         .and_then(|m| m.get("stateStartedAt"))
@@ -739,7 +764,13 @@ pub(crate) fn parse_worktree_ps_result(
                     .get("activity")
                     .and_then(|a| a.get("unread"))
                     .and_then(Value::as_bool)
-                    .unwrap_or(wt_unread);
+                    .unwrap_or_else(|| {
+                        if ag.get("activity").is_none() && agents_len <= 1 {
+                            wt_unread
+                        } else {
+                            false
+                        }
+                    });
 
                 let prompt = ag
                     .get("prompt")
@@ -762,11 +793,10 @@ pub(crate) fn parse_worktree_ps_result(
                     &sub_agent,
                 );
 
-                let updated_ts = normalize_ts_secs(ag.get("updatedAt"))
-                    .max(normalize_ts_secs(
-                        ag.get("activity").and_then(|a| a.get("sortAt")),
-                    ))
-                    .max(last_activity_ts);
+                let ag_ts = normalize_ts_secs(ag.get("updatedAt")).max(normalize_ts_secs(
+                    ag.get("activity").and_then(|a| a.get("sortAt")),
+                ));
+                let updated_ts = if ag_ts > 0 { ag_ts } else { last_activity_ts };
 
                 let children = parse_orca_inline_children(ag.get("children"), updated_ts);
 
@@ -789,6 +819,7 @@ pub(crate) fn parse_worktree_ps_result(
                     worktree_name: display_name.clone(),
                     workspace_kind: workspace_kind.clone(),
                     bot_name: bot_name.clone(),
+                    is_bot_home,
                     is_main_worktree,
                     repo_id: repo_id.clone(),
                     repo_name: repo_name.clone(),
@@ -826,6 +857,7 @@ pub(crate) fn parse_worktree_ps_result(
             branch,
             workspace_kind,
             bot_name,
+            is_bot_home,
             parent_worktree_id,
             child_worktree_ids,
             is_main_worktree,

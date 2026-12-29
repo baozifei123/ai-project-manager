@@ -34,6 +34,7 @@ impl Ownership {
         cwd: Option<&str>,
         title: &str,
         updated: i64,
+        is_live: bool,
     ) -> bool {
         if ids.iter().any(|s| self.native.contains(&s.to_lowercase())) {
             return true;
@@ -50,6 +51,15 @@ impl Ownership {
         }) {
             return true;
         }
+        if is_live
+            && self.main.iter().any(|fp| {
+                fp.is_working
+                    && fp.sub_agent == engine
+                    && path_key(&fp.normalized_cwd) == key
+            })
+        {
+            return true;
+        }
         let title = norm(title);
         if updated == 0 || title.chars().count() < 4 {
             return false;
@@ -57,7 +67,7 @@ impl Ownership {
         self.main.iter().any(|fp| {
             fp.sub_agent == engine
                 && path_key(&fp.normalized_cwd) == key
-                && fp.updated_ts.abs_diff(updated) <= 120
+                && fp.updated_ts.abs_diff(updated) <= 600
                 && [&fp.title, &fp.prompt].iter().any(|s| {
                     let snippet = norm(s);
                     snippet.chars().count() >= 4
@@ -170,6 +180,7 @@ fn should_reload_orca(
             *v,
             "orca-state-changed"
                 | "orca-poll-tick"
+                | "unread-watermarks-changed"
                 | "settings-changed"
                 | "archive-changed"
                 | "floating-ball-show-orca-changed"
@@ -196,9 +207,12 @@ fn project(
     let reload = |key: &str| {
         dirty.is_empty()
             || dirty.contains(key)
-            || dirty
-                .iter()
-                .any(|v| matches!(*v, "settings-changed" | "archive-changed"))
+            || dirty.iter().any(|v| {
+                matches!(
+                    *v,
+                    "settings-changed" | "archive-changed" | "unread-watermarks-changed"
+                )
+            })
     };
     let settings = db.get_settings()?;
     let enabled = |name: &str| settings.enabled_ai_engines.iter().any(|e| e == name);
@@ -268,6 +282,7 @@ fn project(
                         a.cwd.as_deref(),
                         a.name.as_deref().unwrap_or_default(),
                         ts(a.updated_at.as_deref().unwrap_or_default()),
+                        a.is_live,
                     ) {
                         out.claude.push(Native {
                             id: a.id,
@@ -292,6 +307,7 @@ fn project(
                             s.cwd.as_deref(),
                             &s.name,
                             s.updated_ts.unwrap_or_default(),
+                            s.is_live,
                         )
                     {
                         out.agy.push(Native {
@@ -327,6 +343,7 @@ fn project(
                     s.cwd.as_deref(),
                     &s.title,
                     ts(&s.updated_at),
+                    s.is_live,
                 )
             })
             .collect();
@@ -403,6 +420,7 @@ pub(crate) fn start(app: tauri::AppHandle) {
         "t3-state-changed",
         "orca-state-changed",
         "orca-window-activity",
+        "unread-watermarks-changed",
         "settings-changed",
         "floating-ball-show-t3-changed",
         "floating-ball-show-orca-changed",
@@ -542,19 +560,33 @@ fn ownership_and_monotonic_revision() {
     let ids = Ownership {
         native: HashSet::from(["native".into()]),
         linked: vec![path_key("C:/repo/w")],
-        main: vec![orca::OrcaMainWorktreeFingerprint {
-            normalized_cwd: "C:/repo".into(),
-            sub_agent: "claude".into(),
-            title: "New   Session".into(),
-            updated_ts: 200,
-            ..Default::default()
-        }],
+        main: vec![
+            orca::OrcaMainWorktreeFingerprint {
+                normalized_cwd: "C:/repo".into(),
+                sub_agent: "claude".into(),
+                title: "New   Session".into(),
+                updated_ts: 200,
+                is_working: false,
+                ..Default::default()
+            },
+            orca::OrcaMainWorktreeFingerprint {
+                normalized_cwd: "C:/live-repo".into(),
+                sub_agent: "codex".into(),
+                title: "".into(),
+                updated_ts: 200,
+                is_working: true,
+                ..Default::default()
+            },
+        ],
     };
-    assert!(ids.hosted(&["NATIVE"], "agy", None, "", 0));
-    assert!(ids.hosted(&[], "codex", Some("c:/repo/w/child"), "", 0));
-    assert!(!ids.hosted(&[], "codex", Some("c:/repo/w2"), "", 0));
-    assert!(ids.hosted(&[], "claude", Some("c:/repo"), "new session title", 320));
-    assert!(!ids.hosted(&[], "claude", Some("c:/repo"), "new session title", 321));
+    assert!(ids.hosted(&["NATIVE"], "agy", None, "", 0, false));
+    assert!(ids.hosted(&[], "codex", Some("c:/repo/w/child"), "", 0, false));
+    assert!(!ids.hosted(&[], "codex", Some("c:/repo/w2"), "", 0, false));
+    assert!(ids.hosted(&[], "claude", Some("c:/repo"), "new session title", 800, false));
+    assert!(!ids.hosted(&[], "claude", Some("c:/repo"), "new session title", 801, false));
+    // Live working Orca session suppresses same-cwd same-engine native live duplicates even without title match.
+    assert!(ids.hosted(&[], "codex", Some("c:/live-repo"), "", 0, true));
+    assert!(!ids.hosted(&[], "claude", Some("c:/live-repo"), "", 0, true));
     let mut s = EngineRadarStore::default();
     for state in ["working", "working", "done"] {
         s.publish(serde_json::json!({"t3":state}));
