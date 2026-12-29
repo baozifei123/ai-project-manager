@@ -9,7 +9,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import {
   computeTreeHeadlineStats,
@@ -48,6 +48,7 @@ const STATUS_OPTIONS: { label: string; value: TreeStatusFilter }[] = [
  * Module-level Stale-While-Revalidate cache so switching back to Topology paints in 0ms
  * with zero loading spinner flash while refreshing silently in the background.
  */
+let latestCacheRequest = 0;
 let cachedFullTreeSnapshot: AgentTreeSnapshot | null = null;
 
 export interface AgentTreeWorkbenchProps {
@@ -110,26 +111,33 @@ export function AgentTreeWorkbench({
     setFocusProjectId(initialFocusProjectId ?? null);
   }, [initialFocusProjectId]);
 
+  const activeRequest = useRef(0);
   const fetchSnapshot = useCallback(async (force = false) => {
+    const request = ++latestCacheRequest;
+    activeRequest.current = request;
     if (force) setRefreshing(true);
     else if (!cachedFullTreeSnapshot) setLoading(true);
     setError(null);
     try {
       const res = await api.getAgentTreeSnapshot(null, force);
-      cachedFullTreeSnapshot = res;
+      if (activeRequest.current !== request) return;
+      if (latestCacheRequest === request) cachedFullTreeSnapshot = res;
       setSnapshot(res);
     } catch (e) {
-      if (!cachedFullTreeSnapshot) {
+      if (activeRequest.current === request && !cachedFullTreeSnapshot) {
         setError(String(e));
       }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (activeRequest.current === request) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void fetchSnapshot(false);
+    return () => { activeRequest.current = 0; };
   }, [fetchSnapshot, refreshTrigger]);
 
   const effectiveQuery = deferredSearchQuery ?? searchQuery;
