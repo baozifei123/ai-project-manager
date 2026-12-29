@@ -1174,6 +1174,8 @@ mod tests {
     #[test]
     fn project_archive_round_trip_only_reverses_successful_changes() {
         let db = Database::open_in_memory().unwrap();
+        db.set_setting("primary_workbench","orca").unwrap();
+        db.set_setting("enabled_ai_engines",r#"["orca"]"#).unwrap();
         let project = db.upsert_discovered_project("E:/demo", true).unwrap();
         let mut state = State::new();
         let mut rows = vec![
@@ -1191,6 +1193,7 @@ mod tests {
         transition(&db, &[&project], true, None, &mut state).unwrap();
         let stored = db.get_project(&project.id).unwrap().unwrap();
         assert!(stored.is_hidden && stored.stage == LifecycleStage::Archived);
+        assert_eq!(db.get_setting("orca_pending_stage_sync_ids").unwrap().unwrap(),serde_json::json!([project.id]).to_string());
         let mut report = ArchiveActionReport {
             archive: true,
             project_ids: vec![project.id.clone()],

@@ -918,3 +918,66 @@ fn p1_07_p1_08_p1_09_p1_12_p2_08_cli_safety_contracts_and_binary_health() {
         "dry-run and real import must return identical schema validation errors"
     );
 }
+
+#[test]
+fn preset_listing_and_dry_run_are_isolated_and_explain_skips() {
+    use ai_project_manager_lib::{db::Database,models::SaveAiPresetInput};
+    let tmp=TempDir::new().unwrap();
+    let home=tmp.path();
+    let repo=home.join("repo");
+    let db_path=home.join("test.db");
+    let codex=home.join(".codex");
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(repo.join(".mcp.json"),r#"{"mcpServers":{"ok":{"command":"node","env":{"KEY":"secret-fixture"}},"sse":{"type":"SSE","url":"https://example.org"}}}"#).unwrap();
+    let db=Database::open(&db_path).unwrap();
+    let project=db.upsert_discovered_project(repo.to_str().unwrap(),true).unwrap();
+    let preset=db.save_ai_preset(serde_json::from_value::<SaveAiPresetInput>(serde_json::json!({
+        "name":"Test","payload":{"includeMcp":true,"enabledLocalMcps":["ok"],"agyMcps":["ok","sse","missing"],"codexMcps":["ok","sse","missing"]}
+    })).unwrap()).unwrap();
+    assert!(!serde_json::to_string(&db.list_ai_presets().unwrap()).unwrap().contains("secret-fixture"));
+    drop(db);
+    let envs=[("AI_PM_CONFIG_HOME",home.to_str().unwrap()),("CODEX_HOME",codex.to_str().unwrap()),("AI_PM_DB_PATH",db_path.to_str().unwrap())];
+    let output=run_aipm(&["ai","presets","--json"],None,&envs);
+    assert!(output.status.success());
+    let list=parse_stdout_json(&output);
+    assert_eq!(list["presets"].as_array().unwrap().len(),4);
+    assert_eq!(list["presets"][3]["mcpCounts"]["codex"],3);
+    let before=fs::read(&db_path).unwrap();
+    let output=run_aipm(&["ai","apply-preset",&project.id,"--preset","Test","--dry-run","--json"],None,&envs);
+    let report=parse_stdout_json(&output);
+    assert!(output.status.success(),"{report}");
+    assert_eq!(report["dryRun"],true);
+    assert_eq!(report["mode"],"merge");
+    assert_eq!(report["presetId"],preset.id);
+    assert_eq!(report["engines"]["codex"]["unsupportedSse"],1);
+    assert_eq!(report["engines"]["agy"]["missingSource"],1);
+    assert_eq!(report["engines"]["claude"]["applied"],1);
+    assert!(!report.to_string().contains("secret-fixture"));
+    assert_eq!(fs::read(&db_path).unwrap(),before);
+    assert!(!home.join(".claude.json").exists() && !home.join(".gemini").exists() && !codex.exists());
+    assert_eq!(fs::read_dir(&repo).unwrap().count(),1);
+    let output=run_aipm(&["ai","apply-preset",&project.id,"--preset",&preset.id,"--engine","agy,codex","--json"],None,&envs);
+    assert!(output.status.success(),"{:?}",parse_stdout_json(&output));
+    assert!(repo.join(".codex/config.toml").exists() && repo.join(".agents/plugins").exists());
+    assert!(!home.join(".claude.json").exists());
+}
+
+#[test]
+fn project_cli_stage_changes_enqueue_offline_without_touching_orca() {
+    use ai_project_manager_lib::db::Database;
+    let tmp=TempDir::new().unwrap();
+    let path=tmp.path().join("test.db");
+    let db=Database::open(&path).unwrap();
+    db.set_setting("enabled_ai_engines",r#"["orca"]"#).unwrap();
+    db.set_setting("primary_workbench","orca").unwrap();
+    let p=db.upsert_discovered_project(tmp.path().to_str().unwrap(),true).unwrap();
+    // The fake CLI is an isolated test executable, never an installed Orca.
+    let fake=std::env::current_exe().unwrap();
+    let envs=[("AI_PM_DB_PATH",path.to_str().unwrap()),("ORCA_CLI_COMMAND",fake.to_str().unwrap()),("AI_PM_CONFIG_HOME",tmp.path().to_str().unwrap())];
+    for args in [vec!["project","set-stage",&p.id,"standby","--json"],vec!["project","hide",&p.id,"--json"],vec!["project","unhide",&p.id,"--json"],vec!["project","update",&p.id,"--stage","active","--json"]]{
+        db.set_setting("orca_pending_stage_sync_ids","[]").unwrap();
+        let out=run_aipm(&args,None,&envs);
+        assert!(out.status.success(),"{:?}",parse_stdout_json(&out));
+        assert_eq!(db.get_setting("orca_pending_stage_sync_ids").unwrap().unwrap(),serde_json::json!([p.id]).to_string());
+    }
+}

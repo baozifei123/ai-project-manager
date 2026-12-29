@@ -462,6 +462,8 @@ export interface AiPresetPayload {
   includeMcp: boolean;
   disabledGlobalMcps: string[];
   enabledLocalMcps?: string[];
+  agyMcps?: string[];
+  codexMcps?: string[];
   includeSkills: boolean;
   skillOverrides: Record<string, SkillOverrideMode>;
   includePlugins: boolean;
@@ -483,11 +485,11 @@ export interface AiConfigPreset {
 }
 
 export interface PresetDiffItem {
-  section: "mcp" | "skill" | "plugin" | "behavior";
+  section: "mcp" | "agy" | "codex" | "skill" | "plugin" | "behavior";
   target: string;
   before: string;
   after: string;
-  action: "set" | "clear";
+  action: "set" | "clear" | "missing_source" | "unsupported_sse";
 }
 
 export interface PresetApplyPreview {
@@ -496,6 +498,7 @@ export interface PresetApplyPreview {
   writeScope: "local" | "shared";
   alignMode: "merge" | "align";
   diffs: PresetDiffItem[];
+  unchangedMcps?: Record<string, number>;
   estimatedTokenDelta: number;
   currentTotalTokens: number;
   projectedTotalTokens: number;

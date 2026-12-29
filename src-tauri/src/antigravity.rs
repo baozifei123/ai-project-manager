@@ -34,7 +34,7 @@ fn agy_trust_lock() -> &'static Mutex<()> {
 }
 
 pub fn home_dir() -> Option<PathBuf> {
-    dirs::home_dir()
+    crate::claude_config::home_dir()
 }
 
 pub fn agy_cli_settings_path_at(home: &Path) -> PathBuf {

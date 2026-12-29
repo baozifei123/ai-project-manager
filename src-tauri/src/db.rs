@@ -95,6 +95,14 @@ pub(crate) fn migrate_column(conn: &Connection, sql: &str) -> Result<(), String>
 }
 
 impl Database {
+    /// Preview commands must not initialize or migrate a user's database.
+    pub fn open_read_only(db_path: &Path) -> Result<Self,String> {
+        let conn=Connection::open_with_flags(db_path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| e.to_string())?;
+        conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
+        Ok(Self{conn:Arc::new(Mutex::new(conn)),active_sessions:Default::default(),read_conn:None,data_dir:db_path.parent().map(Path::to_path_buf),is_in_memory:false})
+    }
+
     pub fn open(db_path: &Path) -> Result<Self, String> {
         let data_dir = db_path.parent().map(|p| p.to_path_buf());
         if let Some(parent) = &data_dir {

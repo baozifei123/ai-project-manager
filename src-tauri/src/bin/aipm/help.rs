@@ -118,6 +118,10 @@ pub fn module_help(module: &str) -> &'static str {
             r#"aipm ai - 项目 AI 配置画像、更新雷达与资产治理体检
 
 子命令:
+  presets [--json]     列出全部套餐、适用引擎和 MCP 数量
+  apply-preset <project> --preset <id|name> [--engine all|claude,agy,codex]
+               [--mode merge|align] [--dry-run] [--json]
+               默认只在项目级增量合并。align 清除套餐外项目覆写，reset-global 始终恢复继承。
   clean-agy-disabled <project>  将项目与全局的无效 disabled 标记迁入本机快照
   profile       [<id|name|path>] [--engine all|claude|agy|codex]
   check-updates [--refresh]

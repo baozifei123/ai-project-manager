@@ -1081,6 +1081,10 @@ pub struct AiPresetPayload {
     #[serde(default)]
     pub enabled_local_mcps: Vec<String>,
     #[serde(default)]
+    pub agy_mcps: Vec<String>,
+    #[serde(default)]
+    pub codex_mcps: Vec<String>,
+    #[serde(default)]
     pub include_skills: bool,
     #[serde(default)]
     pub skill_overrides: std::collections::BTreeMap<String, String>,
@@ -1140,6 +1144,8 @@ pub struct PresetApplyPreview {
     pub write_scope: String,
     pub align_mode: String, // "merge" | "align"
     pub diffs: Vec<PresetDiffItem>,
+    #[serde(default)]
+    pub unchanged_mcps: std::collections::BTreeMap<String,usize>,
     pub estimated_token_delta: i64,
     pub current_total_tokens: u64,
     pub projected_total_tokens: u64,

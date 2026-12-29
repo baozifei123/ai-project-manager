@@ -187,7 +187,7 @@ pub fn sync_selected_claude_mcps_to_codex(
     overwrite: bool,
 ) -> Result<CodexSyncReport, String> {
     let sources = collect_claude_raw_mcp_sources(project);
-    let cc = dirs::home_dir()
+    let cc = crate::claude_config::home_dir()
         .filter(|_| selections.iter().any(|s| s.source_scope == "cc_switch"))
         .map(|h| crate::ai_registry::get_cc_switch_mcps_cached(&h));
     let target = match scope {

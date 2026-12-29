@@ -191,7 +191,7 @@ pub fn codex_home_dir() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    dirs::home_dir()
+    crate::claude_config::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".codex")
 }
@@ -246,7 +246,7 @@ pub fn resolve_codex_exe() -> Option<String> {
             }
         }
         // Fallback probe common global npm / cargo / scoop shims
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = crate::claude_config::home_dir() {
             for rel in [
                 r"AppData\Roaming\npm\codex.cmd",
                 r"AppData\Roaming\npm\codex.ps1",
@@ -484,7 +484,7 @@ pub fn open_codex_resume_terminal(
     let work_dir = if !project_path.trim().is_empty() && Path::new(project_path).is_dir() {
         project_path.to_string()
     } else {
-        dirs::home_dir()
+        crate::claude_config::home_dir()
             .map(|p| p.to_string_lossy().to_string())
             .ok_or_else(|| "无法定位工作目录".to_string())?
     };
@@ -609,7 +609,7 @@ pub fn open_codex_app(project_path: Option<&str>) -> Result<String, String> {
         .map(|s| s.to_string());
     let work_dir = explicit_dir
         .clone()
-        .or_else(|| dirs::home_dir().map(|h| h.to_string_lossy().to_string()))
+        .or_else(|| crate::claude_config::home_dir().map(|h| h.to_string_lossy().to_string()))
         .unwrap_or_else(|| ".".to_string());
     #[cfg(windows)]
     {
@@ -1049,7 +1049,7 @@ pub fn get_project_codex_profile(project_path: &str) -> Result<ProjectCodexProfi
     let project_mcp_servers=codex_mcp_details(&load_config_doc(&project_config)?);
     let existing_mcp_names:HashSet<_>=mcp_servers.iter().map(|m|m.name.to_lowercase()).collect();
     let project_names:HashSet<_>=project_mcp_servers.iter().map(|m|m.name.to_lowercase()).collect();
-    let dormant_cc_switch_mcps=dirs::home_dir().map(|home|crate::antigravity::build_dormant_cc_switch_mcps_for_agy_at(&home,&project_names,&existing_mcp_names)).unwrap_or_default();
+    let dormant_cc_switch_mcps=crate::claude_config::home_dir().map(|home|crate::antigravity::build_dormant_cc_switch_mcps_for_agy_at(&home,&project_names,&existing_mcp_names)).unwrap_or_default();
 
     let mut plugins: Vec<CodexPluginEntry> = Vec::new();
     if let Some(pl_tbl) = doc.get("plugins").and_then(|i| i.as_table_like()) {
@@ -1095,7 +1095,7 @@ pub fn get_project_codex_profile(project_path: &str) -> Result<ProjectCodexProfi
     let hooks_count = hooks_json_count + hooks_toml_count;
 
     let mut global_skills = scan_skills_in_dir(&codex_home.join("skills"), "codex");
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = crate::claude_config::home_dir() {
         let mut shared = scan_skills_in_dir(&home.join(".agents").join("skills"), "agents");
         let existing: HashSet<String> = global_skills.iter().map(|s| s.name.clone()).collect();
         shared.retain(|s| !existing.contains(&s.name));

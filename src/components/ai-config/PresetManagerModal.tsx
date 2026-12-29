@@ -24,11 +24,31 @@ import {
 } from "../../types";
 
 const SECTION_LABEL: Record<string, string> = {
-  mcp: "全局 MCP",
+  mcp: "Claude MCP",
+  agy: "AGY MCP",
+  codex: "Codex MCP",
   skill: "全局 Skill",
   plugin: "插件",
   behavior: "行为覆盖",
 };
+
+const engines = ["Claude", "AGY", "Codex"] as const;
+const splitNames = (value: string) => [...new Set(value.split(/[,\n，]/).map(s => s.trim()).filter(Boolean))];
+
+function groups(p: AiConfigPreset["payload"]) {
+  return { Claude: p.enabledLocalMcps ?? [], AGY: p.agyMcps ?? [], Codex: p.codexMcps ?? [] };
+}
+
+function PresetGroups({ preset }: { preset: AiConfigPreset }) {
+  const values = groups(preset.payload);
+  return <div className="mb-2 space-y-1 text-[11px] text-[var(--text-secondary)]">
+    {preset.id === "builtin:reset-global" ? <strong>清空三个引擎的项目覆写，恢复继承全局设置</strong> :
+      engines.map(engine => <div key={engine} className="truncate" title={values[engine].join("、")}>
+        <strong>{engine}</strong> · {values[engine].join("、") || (preset.isBuiltin ? "无额外启用项" : "未配置")}
+        {engine === "Claude" && !!preset.payload.disabledGlobalMcps.length && " · 禁用 " + preset.payload.disabledGlobalMcps.join("、")}
+      </div>)}
+  </div>;
+}
 
 export function PresetManagerModal({
   projectId,
@@ -61,6 +81,22 @@ export function PresetManagerModal({
   const [includeSkills, setIncludeSkills] = useState(true);
   const [includePlugins, setIncludePlugins] = useState(true);
   const [includeBehavior, setIncludeBehavior] = useState(false);
+  const [editing, setEditing] = useState<AiConfigPreset | null>(null);
+  const [names, setNames] = useState({ Claude: "", AGY: "", Codex: "" });
+  const startEdit = (preset: AiConfigPreset | null) => {
+    const payload = preset?.payload ?? buildPresetPayloadFromProfile(profile, writeScope,
+      { mcp: true, skills: true, plugins: true, behavior: false });
+    const values = groups(payload);
+    setNames({ Claude: values.Claude.join(", "), AGY: values.AGY.join(", "), Codex: values.Codex.join(", ") });
+    setSaveName(preset?.name ?? "");
+    setSaveDesc(preset?.description ?? "");
+    setIncludeMcp(payload.includeMcp || !!values.AGY.length || !!values.Codex.length);
+    setIncludeSkills(payload.includeSkills);
+    setIncludePlugins(payload.includePlugins);
+    setIncludeBehavior(payload.includeBehavior);
+    setEditing(preset);
+    setShowSaveForm(true);
+  };
   const [saving, setSaving] = useState(false);
 
   const writeScopeLabel = writeScope === "local" ? "仅本机 (.local)" : "项目共享";
@@ -91,6 +127,7 @@ export function PresetManagerModal({
       return;
     }
     let cancelled = false;
+    setPreview(null);
     setLoadingPreview(true);
     api
       .previewApplyAiPreset(projectId, selectedId, writeScope, alignMode)
@@ -107,7 +144,7 @@ export function PresetManagerModal({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId, alignMode, writeScope, projectId]);
+  }, [selectedId, alignMode, writeScope, projectId, presets]);
 
   const handleSaveCurrent = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -115,13 +152,20 @@ export function PresetManagerModal({
     if (!name) return;
     setSaving(true);
     try {
-      const payload = buildPresetPayloadFromProfile(profile, writeScope, {
+      const payload = editing ? { ...editing.payload } : buildPresetPayloadFromProfile(profile, writeScope, {
         mcp: includeMcp,
         skills: includeSkills,
         plugins: includePlugins,
         behavior: includeBehavior,
       });
+      Object.assign(payload, {
+        includeMcp, includeSkills, includePlugins, includeBehavior,
+        enabledLocalMcps: includeMcp ? splitNames(names.Claude) : [],
+        agyMcps: includeMcp ? splitNames(names.AGY) : [],
+        codexMcps: includeMcp ? splitNames(names.Codex) : [],
+      });
       const created = await api.saveAiPreset({
+        id: editing?.id,
         name,
         description: saveDesc.trim(),
         payload,
@@ -131,7 +175,7 @@ export function PresetManagerModal({
       setShowSaveForm(false);
       await loadPresets();
       setSelectedId(created.id);
-      onToast(`已将当前项目配置另存为预设「${created.name}」`, "success");
+      onToast(`已保存预设「${created.name}」`, "success");
     } catch (err) {
       onToast(`保存预设失败: ${String(err)}`, "error");
     } finally {
@@ -183,7 +227,7 @@ export function PresetManagerModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowSaveForm((v) => !v)}
+              onClick={() => startEdit(null)}
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
             >
               <BookmarkPlus className="h-3.5 w-3.5 text-[var(--accent)]" />
@@ -202,7 +246,7 @@ export function PresetManagerModal({
         {showSaveForm && (
           <form
             onSubmit={handleSaveCurrent}
-            className="space-y-2 border-b border-[var(--border-hairline)] bg-[var(--surface-base)] px-4 py-3 text-xs"
+            className="max-h-[42vh] space-y-2 overflow-y-auto border-b border-[var(--border-hairline)] bg-[var(--surface-base)] px-4 py-3 text-xs"
           >
             <div className="flex flex-wrap gap-2">
               <input
@@ -219,6 +263,17 @@ export function PresetManagerModal({
                 className="min-w-[200px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
+            {includeMcp && <fieldset className="space-y-1">
+              <legend className="text-[11px] text-[var(--text-muted)]">只填写 MCP 名称，以逗号分隔。套用时从本机读取定义，AGY 和 Codex 留空则不改动。</legend>
+              {engines.map(engine => <div key={engine} className="flex items-center gap-2">
+                <label className="w-14" htmlFor={"mcp-" + engine}>{engine}</label>
+                <input id={"mcp-" + engine} className="min-w-0 flex-1 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1"
+                  value={names[engine]} onChange={e => setNames({ ...names, [engine]: e.target.value })} />
+                <button type="button" className="text-[var(--accent)]" onClick={() => setNames({
+                  Claude: names[engine], AGY: names[engine], Codex: names[engine]
+                })}>复制到另两引擎</button>
+              </div>)}
+            </fieldset>}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-secondary)]">
                 <label className="inline-flex items-center gap-1">
@@ -227,7 +282,7 @@ export function PresetManagerModal({
                     checked={includeMcp}
                     onChange={(e) => setIncludeMcp(e.target.checked)}
                   />
-                  全局 MCP 开关
+                  三引擎 MCP
                 </label>
                 <label className="inline-flex items-center gap-1">
                   <input
@@ -378,7 +433,8 @@ export function PresetManagerModal({
                   <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
                     <input
                       type="checkbox"
-                      checked={alignMode === "align"}
+                      checked={alignMode === "align" || selectedId === "builtin:reset-global"}
+                      disabled={selectedId === "builtin:reset-global"}
                       onChange={(e) =>
                         setAlignMode(e.target.checked ? "align" : "merge")
                       }
@@ -388,6 +444,9 @@ export function PresetManagerModal({
                   </label>
                 </div>
 
+                <PresetGroups preset={selectedPreset} />
+                {!selectedPreset.isBuiltin && <button type="button" className="mb-2 self-start text-xs text-[var(--accent)]"
+                  onClick={() => startEdit(selectedPreset)}>编辑套餐</button>}
                 {preview && (
                   <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-[11px]">
                     <span className="text-[var(--text-secondary)]">
@@ -444,7 +503,8 @@ export function PresetManagerModal({
                               {d.before}
                             </td>
                             <td className="px-2.5 py-1.5 font-mono font-medium text-violet-600 dark:text-violet-300">
-                              {d.after}
+                              {d.action === "missing_source" ? "缺少定义 · missing_source" :
+                               d.action === "unsupported_sse" ? "协议不兼容 · unsupported_sse" : d.after}
                             </td>
                           </tr>
                         ))}
@@ -456,12 +516,12 @@ export function PresetManagerModal({
                 <div className="mt-3 flex items-center justify-between gap-2">
                   <span className="text-[11px] text-[var(--text-muted)]">
                     共 {preview?.diffs.length ?? 0} 项变更 · 模式：
-                    {alignMode === "align" ? "完全对齐" : "增量合并"}
+                    {preview?.alignMode === "align" ? "完全对齐" : "增量合并"}
                   </span>
                   <button
                     type="button"
                     disabled={
-                      applying || !preview || preview.diffs.length === 0
+                      applying || loadingPreview || !preview?.diffs.some(d => d.action === "set" || d.action === "clear")
                     }
                     onClick={handleApply}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-40"
@@ -512,6 +572,22 @@ export function BatchApplyPresetModal({
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  const [previews, setPreviews] = useState<Record<string, PresetApplyPreview>>({});
+  const [showDiffs, setShowDiffs] = useState(false);
+  useEffect(() => {
+    setPreviews({});
+    if (!showDiffs || !open || !selectedId) return;
+    let stopped = false;
+    (async () => {
+      for (const p of projects) {
+        if (stopped) return;
+        const preview = await api.previewApplyAiPreset(p.id, selectedId, writeScope, alignMode);
+        if (!stopped) setPreviews(prev => ({ ...prev, [p.id]: preview }));
+      }
+    })().catch(e => { if (!stopped) onToast(String(e), "error"); });
+    return () => { stopped = true; };
+  }, [open, showDiffs, selectedId, writeScope, alignMode, projects]);
 
   if (!open) return null;
 
@@ -586,6 +662,7 @@ export function BatchApplyPresetModal({
                 ))}
               </select>
             )}
+            {selected && <PresetGroups preset={selected} />}
             {selected?.description && (
               <p className="mt-1 text-[11px] text-[var(--text-muted)]">
                 {selected.description}
@@ -659,14 +736,21 @@ export function BatchApplyPresetModal({
             <div className="mb-1 font-medium text-[var(--text-secondary)]">
               目标项目（写入前自动 .ai-pm.bak 备份，路径失效将自动跳过）：
             </div>
-            <div className="max-h-24 overflow-y-auto font-mono">
+            <button type="button" className="mb-1 text-[var(--accent)]" onClick={() => setShowDiffs(!showDiffs)}>
+              {showDiffs ? "收起预览" : "按项目和引擎预览变更"}
+            </button>
+            {showDiffs ? <div className="max-h-40 overflow-y-auto">{projects.map(p =>
+              <div key={p.id} className="mb-2"><strong>{projectTitle(p)}</strong>
+                {!previews[p.id] ? " · 计算中…" : previews[p.id].diffs.length === 0 ? " · 无变更" :
+                  previews[p.id].diffs.map((d, i) => <div key={i}>{SECTION_LABEL[d.section]} · {d.target} · {d.before} → {d.after}</div>)}
+              </div>)}</div> : <div className="max-h-24 overflow-y-auto font-mono">
               {projects.slice(0, 10).map((p) => (
                 <div key={p.id} className="truncate">
                   • {projectTitle(p)}
                 </div>
               ))}
               {projects.length > 10 && <div>...等共 {projects.length} 个项目</div>}
-            </div>
+            </div>}
           </div>
         </div>
 

@@ -24,7 +24,7 @@ pub fn agy_project_mcp_plugin_name(project: &str) -> String {
     format!("ai-pm-{slug}-{:04x}", hash as u16)
 }
 
-pub(super) fn old_dir(project: &str) -> PathBuf {
+pub(crate) fn old_dir(project: &str) -> PathBuf {
     Path::new(project).join(OLD)
 }
 pub fn plugin_rule(project: &str) -> String {

@@ -3,7 +3,7 @@ use crate::claude_config::{
     estimate_skill_tokens_for_mode, home_dir, inspect_project_ai_profile_with_home,
     load_plugin_catalog_stats, parse_markdown_frontmatter, prune_empty_map_key,
     read_enabled_plugins_map, read_json_object, read_settings_object_strict,
-    read_skill_overrides_map, set_project_disabled_mcp_servers, settings_path_for_scope,
+    read_skill_overrides_map, settings_path_for_scope,
     summarize_mcp_entry, write_json_atomically_with_backup,
 };
 use crate::db::Database;
@@ -1707,21 +1707,8 @@ pub fn remove_local_project_mcps_with_home(
     Ok(format!("已从当前项目移除 {removed_count} 个单项目 MCP"))
 }
 
-fn compute_target_local_mcps(
-    cur_local: &HashSet<String>,
-    desired: &[String],
-    align: bool,
-) -> HashSet<String> {
-    if align {
-        desired.iter().cloned().collect()
-    } else {
-        let mut merged = cur_local.clone();
-        for n in desired {
-            merged.insert(n.clone());
-        }
-        merged
-    }
-}
+mod preset;
+pub use preset::*;
 
 // --- M4: Project AI Config Presets (Builtin Starters + User Saved + Diff Preview + Apply) ---
 
@@ -1756,6 +1743,10 @@ fn build_builtin_presets(profile: &ProjectAiProfile) -> Vec<AiConfigPreset> {
         .collect();
     audit_local_mcps.sort();
 
+    let dev: Vec<_> = profile.global_mcps.iter().filter(|m| !dev_disabled_mcps.contains(&m.name)).map(|m|m.name.clone()).collect();
+    let mut audit:Vec<_>=profile.global_mcps.iter().chain(&profile.dormant_mcps).filter(|m|matches!(m.group.as_str(),"finance"|"qcc")).map(|m|m.name.clone()).collect();
+    audit.sort();
+    audit.dedup();
     let ts = "2026-01-01T00:00:00Z".to_string();
     vec![
         AiConfigPreset {
@@ -1766,6 +1757,8 @@ fn build_builtin_presets(profile: &ProjectAiProfile) -> Vec<AiConfigPreset> {
             payload: AiPresetPayload {
                 include_mcp: true,
                 disabled_global_mcps: dev_disabled_mcps,
+                agy_mcps: dev.clone(),
+                codex_mcps: dev,
                 enabled_local_mcps: Vec::new(),
                 include_skills: true,
                 skill_overrides: dev_skill_overrides,
@@ -1788,6 +1781,8 @@ fn build_builtin_presets(profile: &ProjectAiProfile) -> Vec<AiConfigPreset> {
                 include_mcp: true,
                 disabled_global_mcps: Vec::new(),
                 enabled_local_mcps: audit_local_mcps,
+                agy_mcps: audit.clone(),
+                codex_mcps: audit,
                 include_skills: true,
                 skill_overrides: audit_skill_overrides,
                 include_plugins: false,
@@ -1811,6 +1806,8 @@ fn build_builtin_presets(profile: &ProjectAiProfile) -> Vec<AiConfigPreset> {
                 enabled_local_mcps: Vec::new(),
                 include_skills: true,
                 skill_overrides: BTreeMap::new(),
+                agy_mcps: Vec::new(),
+                codex_mcps: Vec::new(),
                 include_plugins: true,
                 plugin_overrides: BTreeMap::new(),
                 include_behavior: false,
@@ -1843,10 +1840,7 @@ pub fn list_global_ai_presets(db: &Database) -> Result<Vec<AiConfigPreset>, Stri
     Ok(presets)
 }
 
-/// High-throughput transactional batch preset apply:
-/// Loads global state (`cc-switch.db`, preset definition) ONCE, updates `~/.claude.json`
-/// in memory for all N projects and writes it atomically ONCE, then writes each project's
-/// `.claude/settings[.local].json` in parallel via `rayon`.
+/// Resolve sources separately for each project. Shared config writes must be serialized.
 pub fn batch_apply_ai_preset(
     db: &Database,
     project_ids: &[String],
@@ -1854,8 +1848,6 @@ pub fn batch_apply_ai_preset(
     write_scope: &str,
     align_mode: &str,
 ) -> Result<BatchActionReport, String> {
-    use rayon::prelude::*;
-
     let mut report = BatchActionReport {
         succeeded: 0,
         skipped: 0,
@@ -1878,253 +1870,12 @@ pub fn batch_apply_ai_preset(
         return Ok(report);
     }
 
-    // Resolve preset ONCE using the first project's profile (global skills/mcps/plugins are shared)
-    let first_profile = inspect_project_ai_profile_with_home(&valid_projects[0].1, None)?;
-    let preset = resolve_preset_by_id(db, &first_profile, preset_id)?;
-    let align = align_mode == "align";
-
-    // Phase A: Single-transaction update of `~/.claude.json` for all N projects
-    if preset.payload.include_mcp {
-        if let Some(home) = home_dir() {
-            let cj_path = home.join(".claude.json");
-            let cc_configs = crate::ai_registry::get_cc_switch_mcps_cached(&home);
-
-            let mut root: Value = if cj_path.exists() {
-                let raw = fs::read_to_string(&cj_path)
-                    .map_err(|e| format!("读取 ~/.claude.json 失败: {e}"))?;
-                serde_json::from_str(&raw)
-                    .map_err(|e| format!("~/.claude.json 格式无效，已中止批量写入: {e}"))?
-            } else {
-                Value::Object(Map::new())
-            };
-            let root_obj = root
-                .as_object_mut()
-                .ok_or_else(|| "~/.claude.json 根节点不是 JSON 对象".to_string())?;
-            let global_mcp_names: HashSet<String> = root_obj
-                .get("mcpServers")
-                .and_then(Value::as_object)
-                .map(|m| m.keys().cloned().collect())
-                .unwrap_or_default();
-            let projects_obj = root_obj
-                .entry("projects".to_string())
-                .or_insert_with(|| Value::Object(Map::new()))
-                .as_object_mut()
-                .ok_or_else(|| "~/.claude.json projects 不是对象".to_string())?;
-
-            for (_, proj_path) in &valid_projects {
-                let target_key = path_key(proj_path);
-                let matching_keys: Vec<String> = projects_obj
-                    .keys()
-                    .filter(|k| path_key(k) == target_key)
-                    .cloned()
-                    .collect();
-                let target_keys = if matching_keys.is_empty() {
-                    vec![to_forward_slash(proj_path)]
-                } else {
-                    matching_keys
-                };
-
-                // Collect existing disabled + local MCPs across matching case-variants
-                let mut cur_disabled: HashSet<String> = HashSet::new();
-                let mut cur_local: HashSet<String> = HashSet::new();
-                for k in &target_keys {
-                    if let Some(p_obj) = projects_obj.get(k).and_then(Value::as_object) {
-                        if let Some(arr) = p_obj.get("disabledMcpServers").and_then(Value::as_array) {
-                            for v in arr {
-                                if let Some(s) = v.as_str() {
-                                    cur_disabled.insert(s.to_string());
-                                }
-                            }
-                        }
-                        if let Some(loc) = p_obj.get("mcpServers").and_then(Value::as_object) {
-                            for name in loc.keys() {
-                                cur_local.insert(name.clone());
-                            }
-                        }
-                    }
-                }
-
-                // 1. Compute target disabledMcpServers
-                let mut next_disabled: HashSet<String> = if align {
-                    HashSet::new()
-                } else {
-                    cur_disabled
-                };
-                for n in &preset.payload.disabled_global_mcps {
-                    next_disabled.insert(n.clone());
-                }
-                let mut disabled_vec: Vec<String> = next_disabled.into_iter().collect();
-                disabled_vec.sort();
-
-                // 2. Compute target local mcpServers (resolving dormant entries from cc-switch)
-                let resolvable_desired: Vec<String> = preset
-                    .payload
-                    .enabled_local_mcps
-                    .iter()
-                    .filter(|n| {
-                        cur_local.contains(*n)
-                            || (!global_mcp_names.contains(*n) && cc_configs.contains_key(*n))
-                    })
-                    .cloned()
-                    .collect();
-                let target_local = compute_target_local_mcps(&cur_local, &resolvable_desired, align);
-                let to_enable: Vec<String> = target_local
-                    .iter()
-                    .filter(|n| !cur_local.contains(*n))
-                    .cloned()
-                    .collect();
-                let to_remove: Vec<String> = cur_local
-                    .iter()
-                    .filter(|n| !target_local.contains(*n))
-                    .cloned()
-                    .collect();
-
-                for k in &target_keys {
-                    let entry = projects_obj
-                        .entry(k.clone())
-                        .or_insert_with(|| Value::Object(Map::new()));
-                    let Some(p_obj) = entry.as_object_mut() else {
-                        continue;
-                    };
-                    p_obj.insert(
-                        "disabledMcpServers".to_string(),
-                        Value::Array(
-                            disabled_vec
-                                .iter()
-                                .map(|s| Value::String(s.clone()))
-                                .collect(),
-                        ),
-                    );
-                    if !to_enable.is_empty() || !to_remove.is_empty() {
-                        let servers_map = p_obj
-                            .entry("mcpServers".to_string())
-                            .or_insert_with(|| Value::Object(Map::new()));
-                        if let Some(s_obj) = servers_map.as_object_mut() {
-                            for name in &to_enable {
-                                if let Some(raw_cfg) = cc_configs.get(name) {
-                                    if let Ok((clean_cfg, _)) = sanitize_claude_mcp_config(raw_cfg) {
-                                        s_obj.insert(name.clone(), clean_cfg);
-                                    }
-                                }
-                            }
-                            for name in &to_remove {
-                                s_obj.remove(name);
-                            }
-                        }
-                        prune_empty_map_key(p_obj, "mcpServers");
-                    }
-                }
-            }
-
-            write_json_atomically_with_backup(&cj_path, &root, ".ai-pm.bak")?;
+    for (name, path) in valid_projects {
+        match apply_ai_preset_with_home(db,&path,preset_id,write_scope,align_mode,None) {
+            Ok(_) => report.succeeded+=1,
+            Err(e) => { report.failed+=1; report.errors.push(format!("{name}: {e}")); }
         }
     }
-
-    // Phase B: Write per-project `.claude/settings[.local].json` in parallel via rayon
-    let needs_settings = preset.payload.include_skills
-        || preset.payload.include_plugins
-        || preset.payload.include_behavior;
-
-    let results: Vec<(String, Result<(), String>)> = valid_projects
-        .par_iter()
-        .map(|(folder_name, proj_path)| {
-            if !needs_settings {
-                return (folder_name.clone(), Ok(()));
-            }
-            let res = (|| -> Result<(), String> {
-                let proj_dir = Path::new(proj_path);
-                let settings_path = settings_path_for_scope(proj_dir, write_scope)?;
-                if let Some(parent) = settings_path.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|e| format!("创建 .claude 目录失败: {e}"))?;
-                }
-                let mut root = read_settings_object_strict(&settings_path)?;
-
-                if preset.payload.include_skills {
-                    let mut next_map: Map<String, Value> = if align {
-                        Map::new()
-                    } else {
-                        root.get("skillOverrides")
-                            .and_then(|v| v.as_object())
-                            .cloned()
-                            .unwrap_or_default()
-                    };
-                    for (k, v) in &preset.payload.skill_overrides {
-                        if matches!(
-                            v.as_str(),
-                            "on" | "name-only" | "user-invocable-only" | "off"
-                        ) {
-                            next_map.insert(k.clone(), Value::String(v.clone()));
-                        }
-                    }
-                    if next_map.is_empty() {
-                        root.remove("skillOverrides");
-                    } else {
-                        root.insert("skillOverrides".to_string(), Value::Object(next_map));
-                    }
-                }
-
-                if preset.payload.include_plugins {
-                    let mut next_map: Map<String, Value> = if align {
-                        Map::new()
-                    } else {
-                        root.get("enabledPlugins")
-                            .and_then(|v| v.as_object())
-                            .cloned()
-                            .unwrap_or_default()
-                    };
-                    for (k, v) in &preset.payload.plugin_overrides {
-                        next_map.insert(k.clone(), Value::Bool(*v));
-                    }
-                    if next_map.is_empty() {
-                        root.remove("enabledPlugins");
-                    } else {
-                        root.insert("enabledPlugins".to_string(), Value::Object(next_map));
-                    }
-                }
-
-                if preset.payload.include_behavior {
-                    let apply_opt_str =
-                        |obj: &mut Map<String, Value>, key: &str, desired: &Option<String>| {
-                            if let Some(v) = desired {
-                                obj.insert(key.to_string(), Value::String(v.clone()));
-                            } else if align {
-                                obj.remove(key);
-                            }
-                        };
-                    apply_opt_str(&mut root, "model", &preset.payload.model);
-                    apply_opt_str(&mut root, "outputStyle", &preset.payload.output_style);
-                    if preset.payload.default_mode.is_some() || align {
-                        let perms = root
-                            .entry("permissions".to_string())
-                            .or_insert_with(|| Value::Object(Map::new()));
-                        if let Some(perms_obj) = perms.as_object_mut() {
-                            apply_opt_str(perms_obj, "defaultMode", &preset.payload.default_mode);
-                        }
-                        prune_empty_map_key(&mut root, "permissions");
-                    }
-                }
-
-                write_json_atomically_with_backup(
-                    &settings_path,
-                    &Value::Object(root),
-                    ".ai-pm.bak",
-                )
-            })();
-            (folder_name.clone(), res)
-        })
-        .collect();
-
-    for (folder, res) in results {
-        match res {
-            Ok(()) => report.succeeded += 1,
-            Err(e) => {
-                report.failed += 1;
-                report.errors.push(format!("{folder}: {e}"));
-            }
-        }
-    }
-
     Ok(report)
 }
 
@@ -2133,14 +1884,13 @@ fn resolve_preset_by_id(
     profile: &ProjectAiProfile,
     preset_id: &str,
 ) -> Result<AiConfigPreset, String> {
-    if preset_id.starts_with("builtin:") {
-        return build_builtin_presets(profile)
-            .into_iter()
-            .find(|p| p.id == preset_id)
-            .ok_or_else(|| format!("未找到内置预设：{preset_id}"));
-    }
-    db.get_ai_preset(preset_id)?
-        .ok_or_else(|| format!("未找到配置预设：{preset_id}"))
+    let mut presets=build_builtin_presets(profile);
+    presets.extend(db.list_ai_presets()?);
+    if let Some(p)=presets.iter().find(|p|p.id==preset_id){return Ok(p.clone());}
+    let mut matches=presets.into_iter().filter(|p|p.name==preset_id);
+    let preset=matches.next().ok_or_else(|| format!("未找到配置预设：{preset_id}"))?;
+    if matches.next().is_some(){return Err("预设名称重复，请使用 ID".into())}
+    Ok(preset)
 }
 
 fn target_scope_skill_map(proj_dir: &Path, write_scope: &str) -> HashMap<String, String> {
@@ -2167,88 +1917,25 @@ pub fn preview_apply_ai_preset_with_home(
     align_mode: &str, // "merge" | "align"
     home_override: Option<&Path>,
 ) -> Result<PresetApplyPreview, String> {
-    let profile = inspect_project_ai_profile_with_home(project_path, home_override)?;
-    let preset = resolve_preset_by_id(db, &profile, preset_id)?;
-    let proj_dir = Path::new(project_path);
-    let align = align_mode == "align";
+    run_preset(db,project_path,preset_id,write_scope,align_mode,home_override,PresetOptions::default())
+}
 
-    let mut diffs: Vec<PresetDiffItem> = Vec::new();
-    let mut projected_profile = profile.clone();
-
-    // 1. MCP
-    if preset.payload.include_mcp {
-        let cur_disabled: HashSet<String> = profile
-            .global_mcps
-            .iter()
-            .filter(|m| !m.enabled)
-            .map(|m| m.name.clone())
-            .collect();
-        let target_disabled: HashSet<String> = if align {
-            preset.payload.disabled_global_mcps.iter().cloned().collect()
-        } else {
-            let mut merged = cur_disabled.clone();
-            for n in &preset.payload.disabled_global_mcps {
-                merged.insert(n.clone());
-            }
-            merged
-        };
-        for m in &mut projected_profile.global_mcps {
-            let was_disabled = cur_disabled.contains(&m.name);
-            let will_disable = target_disabled.contains(&m.name);
-            m.enabled = !will_disable;
-            if was_disabled != will_disable {
-                diffs.push(PresetDiffItem {
-                    section: "mcp".to_string(),
-                    target: m.name.clone(),
-                    before: if was_disabled { "禁用" } else { "启用" }.to_string(),
-                    after: if will_disable { "禁用" } else { "启用" }.to_string(),
-                    action: if will_disable { "set" } else { "clear" }.to_string(),
-                });
-            }
-        }
-
-        // Local per-project MCPs (from dormant cc-switch library; skip entries not in cc-switch)
-        let dormant_name_set: HashSet<String> =
-            profile.dormant_mcps.iter().map(|m| m.name.clone()).collect();
-        let cur_local: HashSet<String> = profile
-            .local_project_mcps
-            .iter()
-            .map(|m| m.name.clone())
-            .collect();
-        let resolvable_desired: Vec<String> = preset
-            .payload
-            .enabled_local_mcps
-            .iter()
-            .filter(|n| cur_local.contains(*n) || dormant_name_set.contains(*n))
-            .cloned()
-            .collect();
-        let target_local = compute_target_local_mcps(&cur_local, &resolvable_desired, align);
-        let mut all_local: Vec<String> = cur_local.union(&target_local).cloned().collect();
-        all_local.sort();
-        for n in all_local {
-            let had = cur_local.contains(&n);
-            let want = target_local.contains(&n);
-            if had != want {
-                diffs.push(PresetDiffItem {
-                    section: "mcp".to_string(),
-                    target: format!("{n} (本机单项目)"),
-                    before: if had { "本项目已开" } else { "未开启" }.to_string(),
-                    after: if want { "本项目开启" } else { "移出本项目" }.to_string(),
-                    action: if want { "set" } else { "clear" }.to_string(),
-                });
-            }
-        }
-        // Project budget adjustment for added/removed local MCPs
-        projected_profile.local_project_mcps.retain(|m| target_local.contains(&m.name));
-        for dm in &profile.dormant_mcps {
-            if target_local.contains(&dm.name) && !cur_local.contains(&dm.name) {
-                let mut added = dm.clone();
-                added.enabled = true;
-                added.scope = "local".to_string();
-                projected_profile.local_project_mcps.push(added);
-            }
-        }
+pub fn run_preset(db:&Database, project_path:&str, preset_id:&str, write_scope:&str, align_mode:&str, home_override:Option<&Path>, options:PresetOptions<'_>)->Result<PresetApplyPreview,String>{
+    let proj_dir=Path::new(project_path);
+    if !proj_dir.is_dir(){return Err("项目目录不存在".into())}
+    if !matches!(align_mode,"merge"|"align"){return Err("模式必须是 merge 或 align".into())}
+    let profile=inspect_project_ai_profile_with_home(project_path,home_override)?;
+    let mut preset=resolve_preset_by_id(db,&profile,preset_id)?;
+    let align=align_mode=="align" || preset.id=="builtin:reset-global";
+    let mut diffs=Vec::new();
+    let mut projected_profile=profile.clone();
+    if !options.includes("claude"){
+        preset.payload.include_skills=false;
+        preset.payload.include_plugins=false;
+        preset.payload.include_behavior=false;
     }
+    let plan=preset::McpPlan::new(project_path,home_override,&preset,align,&options)?;
+    plan.preview(&mut projected_profile,&mut diffs);
 
     // 2. Skills (skillOverrides in target write_scope)
     if preset.payload.include_skills {
@@ -2399,12 +2086,19 @@ pub fn preview_apply_ai_preset_with_home(
     let projected_total = projected_budget.total_tokens;
     let delta = projected_total as i64 - current_total as i64;
 
+    if options.write {
+        plan.apply()?;
+        if preset.payload.include_skills || preset.payload.include_plugins || preset.payload.include_behavior {
+            apply_preset_settings(proj_dir,&preset,write_scope,align)?;
+        }
+    }
     Ok(PresetApplyPreview {
         preset_id: preset.id,
         preset_name: preset.name,
         write_scope: write_scope.to_string(),
         align_mode: if align { "align" } else { "merge" }.to_string(),
         diffs,
+        unchanged_mcps: plan.unchanged,
         estimated_token_delta: delta,
         current_total_tokens: current_total,
         projected_total_tokens: projected_total,
@@ -2419,77 +2113,12 @@ pub fn apply_ai_preset_with_home(
     align_mode: &str,
     home_override: Option<&Path>,
 ) -> Result<String, String> {
-    let profile = inspect_project_ai_profile_with_home(project_path, home_override)?;
-    let preset = resolve_preset_by_id(db, &profile, preset_id)?;
-    let proj_dir = Path::new(project_path);
-    if !proj_dir.is_dir() {
-        return Err("项目目录不存在".to_string());
-    }
-    let align = align_mode == "align";
+    let result=run_preset(db,project_path,preset_id,write_scope,align_mode,home_override,PresetOptions{write:true,..Default::default()})?;
+    let skipped=result.diffs.iter().filter(|d|matches!(d.action.as_str(),"missing_source"|"unsupported_sse")).count();
+    Ok(format!("已套用预设「{}」，跳过 {} 项",result.preset_name,skipped))
+}
 
-    // 1. Apply MCP changes (to ~/.claude.json)
-    if preset.payload.include_mcp {
-        let mut next_disabled: HashSet<String> = if align {
-            HashSet::new()
-        } else {
-            profile
-                .global_mcps
-                .iter()
-                .filter(|m| !m.enabled)
-                .map(|m| m.name.clone())
-                .collect()
-        };
-        for n in &preset.payload.disabled_global_mcps {
-            next_disabled.insert(n.clone());
-        }
-        let mut list: Vec<String> = next_disabled.into_iter().collect();
-        list.sort();
-        if let Some(home) = home_override {
-            let cj = home.join(".claude.json");
-            crate::claude_config::set_project_disabled_mcp_servers_in_file(&cj, project_path, &list)?;
-        } else {
-            set_project_disabled_mcp_servers(project_path, &list)?;
-        }
-
-        // Apply local per-project MCPs (always local scope; skip entries absent from cc-switch.db without aborting mid-apply)
-        let dormant_name_set: HashSet<String> =
-            profile.dormant_mcps.iter().map(|m| m.name.clone()).collect();
-        let cur_local: HashSet<String> = profile
-            .local_project_mcps
-            .iter()
-            .map(|m| m.name.clone())
-            .collect();
-        let resolvable_desired: Vec<String> = preset
-            .payload
-            .enabled_local_mcps
-            .iter()
-            .filter(|n| cur_local.contains(*n) || dormant_name_set.contains(*n))
-            .cloned()
-            .collect();
-        let target_local = compute_target_local_mcps(&cur_local, &resolvable_desired, align);
-        let to_enable: Vec<String> = target_local
-            .iter()
-            .filter(|n| !cur_local.contains(*n))
-            .cloned()
-            .collect();
-        let to_remove: Vec<String> = cur_local
-            .iter()
-            .filter(|n| !target_local.contains(*n))
-            .cloned()
-            .collect();
-        if !to_enable.is_empty() {
-            let _ = enable_dormant_mcps_for_project_with_home(
-                project_path,
-                &to_enable,
-                "local",
-                home_override,
-            )?;
-        }
-        if !to_remove.is_empty() {
-            let _ = remove_local_project_mcps_with_home(project_path, &to_remove, home_override)?;
-        }
-    }
-
+fn apply_preset_settings(proj_dir:&Path,preset:&AiConfigPreset,write_scope:&str,align:bool)->Result<(),String>{
     // 2. Apply settings[.local].json changes in a single atomic backup+write
     if preset.payload.include_skills || preset.payload.include_plugins || preset.payload.include_behavior
     {
@@ -2564,12 +2193,7 @@ pub fn apply_ai_preset_with_home(
         write_json_atomically_with_backup(&settings_path, &Value::Object(root), ".ai-pm.bak")?;
     }
 
-    Ok(format!(
-        "已套用预设「{}」（{} · {}）",
-        preset.name,
-        if write_scope == "local" { "仅本机" } else { "项目共享" },
-        if align { "完全对齐" } else { "增量合并" }
-    ))
+    Ok(())
 }
 
 #[cfg(test)]

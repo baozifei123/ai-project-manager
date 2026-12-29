@@ -6,8 +6,11 @@ use ai_project_manager_lib::codex;
 use ai_project_manager_lib::db::Database;
 use serde_json::{json, Value};
 
+mod presets;
+
 pub fn handle_ai(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> Result<(), String> {
     match sub {
+        "presets" | "apply-preset" => presets::handle(db, sub, args, as_json),
         "clean-agy-disabled" => {
             let projects=db.list_projects()?;
             let proj=require_project(&projects,args.positionals.first().map(String::as_str))?;
