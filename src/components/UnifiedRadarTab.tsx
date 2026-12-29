@@ -94,7 +94,7 @@ import type {
   T3ThreadEntry,
 } from "../types";
 import { BookmarkEditorModal } from "./BookmarkEditorModal";
-import { AgentTreeCanvas } from "./agent-tree/AgentTreeCanvas";
+import { AgentTreeWorkbench } from "./agent-tree/AgentTreeWorkbench";
 import { OrcaSessionPreviewDrawer } from "./orca/OrcaSessionPreviewDrawer";
 import type { ConfirmState } from "./ConfirmModal";
 import type { CrossEngineRelayTarget } from "./CrossEngineRelayModal";
@@ -244,11 +244,25 @@ export function UnifiedRadarTab({
   >({});
   const lastRefresh = useRef(0);
   const refreshingRef = useRef(false);
+  const displayModeRef = useRef<"list" | "tree">("list");
   const t3HomeOverride = settings.t3codeHomePath?.trim() || null;
   const contextConfig = useMemo(() => resolveT3ContextThresholds(settings), [settings]);
 
   const refreshAll = useCallback(
     async (silent = false, reloadStealth = true, domains?: Set<string>) => {
+      // In Topology view, avoid duplicate 5-engine list fetches; trigger single-channel tree refresh instead (F4)
+      if (displayModeRef.current === "tree") {
+        lastRefresh.current = Date.now();
+        setTreeRefreshNonce((n) => n + 1);
+        const now = new Date();
+        setLastPulseAt(
+          `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(
+            2,
+            "0",
+          )}:${String(now.getSeconds()).padStart(2, "0")}`,
+        );
+        return;
+      }
       const changed = (key: string) => !domains || domains.has(key);
       if (refreshingRef.current) return;
       refreshingRef.current = true;
@@ -291,7 +305,6 @@ export function UnifiedRadarTab({
             "0",
           )}:${String(now.getSeconds()).padStart(2, "0")}`,
         );
-        setTreeRefreshNonce((n) => n + 1);
       } finally {
         refreshingRef.current = false;
         if (!silent) setLoading(false);
@@ -415,6 +428,7 @@ export function UnifiedRadarTab({
 
   const [view, setView] = useState<SessionView>("desktop");
   const [displayMode, setDisplayMode] = useState<"list" | "tree">("list");
+  displayModeRef.current = displayMode;
   const [treeRefreshNonce, setTreeRefreshNonce] = useState(0);
   const [grouped, setGrouped] = useState(false);
   const [batchMode, setBatchMode] = useState(false);
@@ -1642,6 +1656,32 @@ export function UnifiedRadarTab({
         detail={(headerNav) => (displayMode === "list" && active ? renderDetail(active, headerNav) : null)}
       >
       <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+      {displayMode === "tree" ? (
+        <AgentTreeWorkbench
+          projects={projects}
+          enabledEngines={enabledEngines}
+          engineFilter={engineFilter}
+          onEngineFilterChange={setEngineFilter}
+          searchQuery={query}
+          deferredSearchQuery={deferredQuery}
+          onSearchQueryChange={setQuery}
+          initialFocusProjectId={focusedTreeProjectId}
+          onClearProjectFilter={() => setProject(null)}
+          t3HomeOverride={t3HomeOverride}
+          refreshTrigger={treeRefreshNonce}
+          bookmarkIndex={bookmarkIndex}
+          onBookmarksChanged={() => {
+            void reloadBookmarks();
+            onBookmarksChanged?.();
+          }}
+          onSwitchToList={() => setDisplayMode("list")}
+          onInspectProject={onInspectProject}
+          onRecordSessionProgress={onRecordSessionProgress}
+          onStartRelay={onStartRelay}
+          onToast={onToast}
+        />
+      ) : (
+      <>
       {/* Crisp 2-Row Header matching OverviewPage visual language */}
       <header className="relative z-20 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-[var(--space-page-x)] py-[var(--space-header-py)]">
         {/* Row 1: Title & summary on left; Filter + Actions on right */}
@@ -1655,13 +1695,9 @@ export function UnifiedRadarTab({
               <button
                 type="button"
                 data-testid="sessions-mode-list"
-                aria-pressed={displayMode === "list"}
+                aria-pressed={true}
                 onClick={() => setDisplayMode("list")}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 transition ${
-                  displayMode === "list"
-                    ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
+                className="inline-flex items-center gap-1 rounded-md bg-[var(--surface-panel)] px-2 py-0.5 text-[var(--accent)] shadow-2xs transition"
               >
                 <List className="h-3 w-3" />
                 列表
@@ -1669,17 +1705,13 @@ export function UnifiedRadarTab({
               <button
                 type="button"
                 data-testid="sessions-mode-tree"
-                aria-pressed={displayMode === "tree"}
+                aria-pressed={false}
                 onClick={() => {
                   setDisplayMode("tree");
                   setExpandedSessionId(null);
                   setTreeRefreshNonce((n) => n + 1);
                 }}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 transition ${
-                  displayMode === "tree"
-                    ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
               >
                 <Network className="h-3 w-3" />
                 拓扑图
@@ -2001,23 +2033,6 @@ export function UnifiedRadarTab({
         </div>
       </header>
 
-      {displayMode === "tree" ? (
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <AgentTreeCanvas
-            projects={projects}
-            engineFilter={engineFilter}
-            searchQuery={query}
-            initialFocusProjectId={focusedTreeProjectId}
-            t3HomeOverride={t3HomeOverride}
-            refreshTrigger={treeRefreshNonce}
-            onInspectProject={onInspectProject}
-            onRecordSessionProgress={onRecordSessionProgress}
-            onStartRelay={onStartRelay}
-            onToast={onToast}
-          />
-        </div>
-      ) : (
-      <>
       {search.error && (
         <div className="border-b border-amber-500/20 bg-amber-500/8 px-5 py-1.5 text-[11.5px] text-amber-700 dark:text-amber-300">
           T3 检索暂不可用 · {search.error}
