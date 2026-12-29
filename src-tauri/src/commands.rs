@@ -4887,6 +4887,7 @@ pub async fn get_agent_tree_snapshot(
 ) -> Result<crate::agent_tree::AgentTreeSnapshot, String> {
     let db = db.inner().clone();
     let force = force_refresh.unwrap_or(false);
+    let generation = crate::agent_tree::next_tree_generation();
     run_blocking(move || {
         let t3_home = resolve_effective_t3_home(&db, None);
         let orca_cli = resolve_effective_orca_cli_path(&db, None);
@@ -4894,6 +4895,7 @@ pub async fn get_agent_tree_snapshot(
             &db,
             window_hours,
             force,
+            generation,
             t3_home.as_deref(),
             orca_cli.as_deref(),
         )

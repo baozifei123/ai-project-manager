@@ -27,7 +27,7 @@ use crate::token_usage_range::ProjectCwdMatcher;
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const UNASSIGNED_PROJECT_ID: &str = "project:__unassigned__";
@@ -129,16 +129,93 @@ pub struct AgentTreeInput {
     pub agy_sessions: Vec<AgySessionEntry>,
 }
 
-type CacheKey = Vec<String>;
-type SnapshotCache = HashMap<CacheKey, (Instant, AgentTreeSnapshot)>;
+type CacheKey = (Vec<String>, Option<String>, Option<String>);
+
+#[derive(Default)]
+struct SnapshotCache {
+    invalidated_through: u64,
+    entries: HashMap<CacheKey, Arc<Scan>>,
+}
+
+struct Scan {
+    generation: u64,
+    force: bool,
+    result: OnceLock<(Instant, AgentTreeSnapshot)>,
+}
+
+impl SnapshotCache {
+    fn reserve(&mut self, key: CacheKey, generation: u64, force: bool) -> Arc<Scan> {
+        let fresh = || Arc::new(Scan { generation, force, result: OnceLock::new() });
+        if generation <= self.invalidated_through {
+            return fresh();
+        }
+        if let Some(scan) = self.entries.get(&key) {
+            if (generation <= scan.generation && (!force || scan.force)) || (!force && scan.result.get()
+                .is_none_or(|(at, _)| at.elapsed() < SNAPSHOT_CACHE_TTL)) {
+                return scan.clone();
+            }
+        }
+        if self.entries.len() >= 8 && !self.entries.contains_key(&key) {
+            if let Some(oldest) = self.entries.iter()
+                .filter(|(_, scan)| scan.result.get().is_some())
+                .min_by_key(|(_, scan)| scan.generation)
+                .map(|(key, _)| key.clone()) {
+                self.entries.remove(&oldest);
+            }
+        }
+        let scan = fresh();
+        self.entries.insert(key, scan.clone());
+        scan
+    }
+
+    fn invalidate(&mut self, generation: u64) {
+        self.invalidated_through = generation;
+        self.entries.clear();
+    }
+}
 
 static TREE_SNAPSHOT_CACHE: OnceLock<Mutex<SnapshotCache>> = OnceLock::new();
 
+pub(crate) fn next_tree_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn tree_cache() -> std::sync::MutexGuard<'static, SnapshotCache> {
+    TREE_SNAPSHOT_CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn invalidate_agent_tree_cache() {
-    if let Some(cache) = TREE_SNAPSHOT_CACHE.get() {
-        if let Ok(mut guard) = cache.lock() {
-            guard.clear();
-        }
+    tree_cache().invalidate(next_tree_generation());
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    #[test]
+    fn tree_scan_generation_fences_late_completion_and_invalidation() {
+        let mut cache = SnapshotCache::default();
+        let key = (vec!["orca".into()], None, None);
+        let old = cache.reserve(key.clone(), 1, false);
+        let forced = cache.reserve(key.clone(), 2, true);
+        assert!(Arc::ptr_eq(&forced, &cache.reserve(key.clone(), 3, false)));
+        assert!(Arc::ptr_eq(&forced, &cache.reserve(key.clone(), 1, true)));
+        let other = cache.reserve((key.0.clone(), Some("other".into()), None), 4, false);
+        assert!(!Arc::ptr_eq(&forced, &other));
+        let finish = |n| (Instant::now(), AgentTreeSnapshot { generated_at: n, ..Default::default() });
+        forced.result.set(finish(2)).unwrap();
+        old.result.set(finish(1)).unwrap();
+        assert_eq!(cache.reserve(key.clone(), 5, false).result.get().unwrap().1.generated_at, 2);
+        let pending = cache.reserve(key.clone(), 6, true);
+        cache.invalidate(7);
+        pending.result.set(finish(6)).unwrap();
+        cache.reserve(key.clone(), 6, true).result.set(finish(6)).unwrap();
+        assert!(cache.entries.is_empty());
+        let retry = cache.reserve(key.clone(), 8, true);
+        assert!(std::panic::catch_unwind(|| retry.result.get_or_init(|| panic!("scan"))).is_err());
+        let recovered = cache.reserve(key, 9, false);
+        assert_eq!(recovered.result.get_or_init(|| finish(9)).1.generated_at, 9);
     }
 }
 
@@ -149,6 +226,7 @@ pub fn get_agent_tree_snapshot(
     db: &Database,
     window_hours: Option<u32>,
     force_refresh: bool,
+    generation: u64,
     t3_home_override: Option<&str>,
     orca_cli_override: Option<&str>,
 ) -> Result<AgentTreeSnapshot, String> {
@@ -171,17 +249,23 @@ pub fn get_agent_tree_snapshot(
     enabled_engines.sort();
     enabled_engines.dedup();
 
-    let cache = TREE_SNAPSHOT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if !force_refresh {
-        if let Ok(guard) = cache.lock() {
-            if let Some((fetched_at, full_snap)) = guard.get(&enabled_engines) {
-                if fetched_at.elapsed() < SNAPSHOT_CACHE_TTL {
-                    return Ok(apply_window_to_snapshot(full_snap, window_hours));
-                }
-            }
-        }
-    }
+    let key = (enabled_engines.clone(), t3_home_override.map(path_key), orca_cli_override.map(path_key));
+    let scan = tree_cache().reserve(key, generation, force_refresh);
+    // A replaced or invalidated scan can only finish into its own detached slot.
+    let (_, full) = scan.result.get_or_init(|| {
+        let full = scan_tree(db, enabled_engines, scan.force, t3_home_override, orca_cli_override);
+        (Instant::now(), full)
+    });
+    Ok(apply_window_to_snapshot(full, window_hours))
+}
 
+fn scan_tree(
+    db: &Database,
+    enabled_engines: Vec<String>,
+    force_refresh: bool,
+    t3_home_override: Option<&str>,
+    orca_cli_override: Option<&str>,
+) -> AgentTreeSnapshot {
     let projects = db.list_projects().unwrap_or_default();
     let now_ts = now_unix_secs();
     let enabled_set: HashSet<&str> = enabled_engines.iter().map(String::as_str).collect();
@@ -270,7 +354,7 @@ pub fn get_agent_tree_snapshot(
     });
 
     // Always assemble & cache the complete unarchived forest (window_hours = None)
-    let full_snap = assemble_agent_tree(AgentTreeInput {
+    assemble_agent_tree(AgentTreeInput {
         now_ts,
         window_hours: None,
         enabled_engines: enabled_engines.clone(),
@@ -283,16 +367,7 @@ pub fn get_agent_tree_snapshot(
         codex_sessions,
         codex_lineage,
         agy_sessions,
-    });
-
-    if let Ok(mut guard) = cache.lock() {
-        if guard.len() > 8 {
-            guard.clear();
-        }
-        guard.insert(enabled_engines, (Instant::now(), full_snap.clone()));
-    }
-
-    Ok(apply_window_to_snapshot(&full_snap, window_hours))
+    })
 }
 
 fn apply_window_to_snapshot(

@@ -43,3 +43,40 @@ it("ignores superseded success, failure, completion and unmounted requests", asy
   await last;
   expect(hooks.write).not.toHaveBeenCalled();
 });
+
+it("joins a force refresh across ordinary pulses and remounts, isolates keys and retries errors", async () => {
+  const pending = [];
+  hooks.request.mockReset().mockImplementation(() => new Promise((resolve,reject) => pending.push({resolve,reject})));
+  function mount(enabledEngines) {
+    expect(() => AgentTreeWorkbench({enabledEngines})).toThrow("render boundary");
+    return hooks.effects.at(-1)();
+  }
+  const cleanup = mount(["orca","t3"]);
+  const force = hooks.refresh(true);
+  const pulse = hooks.refresh(false);
+  expect(pending).toHaveLength(2);
+  cleanup();
+  const unmount = mount(["t3","orca"]);
+  expect(pending).toHaveLength(2);
+  const other = mount(["claude"]);
+  expect(pending).toHaveLength(3);
+  pending[2].resolve("other");
+  await Promise.resolve();
+  hooks.write.mockClear();
+  pending[1].resolve("forced");
+  await Promise.all([force,pulse]);
+  expect(hooks.write).toHaveBeenCalledWith("forced");
+  pending[0].resolve("stale");
+  await Promise.resolve();
+  expect(hooks.write).not.toHaveBeenCalledWith("stale");
+  const rejected = hooks.refresh(true);
+  pending[3].reject(Error("offline"));
+  await rejected;
+  const retry = hooks.refresh(false);
+  expect(pending).toHaveLength(5);
+  pending[4].resolve("recovered");
+  await retry;
+  expect(hooks.write).toHaveBeenCalledWith("recovered");
+  unmount();
+  other();
+});

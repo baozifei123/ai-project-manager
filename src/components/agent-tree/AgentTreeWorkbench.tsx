@@ -48,8 +48,12 @@ const STATUS_OPTIONS: { label: string; value: TreeStatusFilter }[] = [
  * Module-level Stale-While-Revalidate cache so switching back to Topology paints in 0ms
  * with zero loading spinner flash while refreshing silently in the background.
  */
-let latestCacheRequest = 0;
-let cachedFullTreeSnapshot: AgentTreeSnapshot | null = null;
+type TreeEntry = {
+  snapshot?: AgentTreeSnapshot;
+  latest?: Promise<AgentTreeSnapshot>;
+  forced?: Promise<AgentTreeSnapshot>;
+};
+const trees = new Map<string, TreeEntry>();
 
 export interface AgentTreeWorkbenchProps {
   projects: ProjectView[];
@@ -61,6 +65,7 @@ export interface AgentTreeWorkbenchProps {
   onSearchQueryChange: (q: string) => void;
   initialFocusProjectId?: string | null;
   onClearProjectFilter?: () => void;
+  orcaCliPath?: string;
   t3HomeOverride?: string | null;
   refreshTrigger?: number;
   bookmarkIndex: Map<string, BookmarkRecord>;
@@ -88,6 +93,7 @@ export function AgentTreeWorkbench({
   onSearchQueryChange,
   initialFocusProjectId = null,
   onClearProjectFilter,
+  orcaCliPath,
   t3HomeOverride,
   refreshTrigger = 0,
   bookmarkIndex,
@@ -102,6 +108,8 @@ export function AgentTreeWorkbench({
   const [statusFilter, setStatusFilter] = useState<TreeStatusFilter>("all");
   const [focusProjectId, setFocusProjectId] = useState<string | null>(initialFocusProjectId);
 
+  const treeKey = JSON.stringify([Array.from(new Set(enabledEngines)).sort(), t3HomeOverride, orcaCliPath]);
+  const cachedFullTreeSnapshot = trees.get(treeKey)?.snapshot ?? null;
   const [snapshot, setSnapshot] = useState<AgentTreeSnapshot | null>(() => cachedFullTreeSnapshot);
   const [loading, setLoading] = useState(() => cachedFullTreeSnapshot === null);
   const [refreshing, setRefreshing] = useState(false);
@@ -113,31 +121,45 @@ export function AgentTreeWorkbench({
 
   const activeRequest = useRef(0);
   const fetchSnapshot = useCallback(async (force = false) => {
-    const request = ++latestCacheRequest;
-    activeRequest.current = request;
-    if (force) setRefreshing(true);
-    else if (!cachedFullTreeSnapshot) setLoading(true);
+    const request = ++activeRequest.current;
+    const entry: TreeEntry = trees.get(treeKey) ?? {};
+    trees.set(treeKey, entry);
+    if (force || entry.forced) setRefreshing(true);
+    else if (!entry.snapshot) setLoading(true);
     setError(null);
+    let task = entry.forced;
     try {
-      const res = await api.getAgentTreeSnapshot(null, force);
-      if (activeRequest.current !== request) return;
-      if (latestCacheRequest === request) cachedFullTreeSnapshot = res;
-      setSnapshot(res);
+      if (!task || force) {
+        task = api.getAgentTreeSnapshot(null, force);
+        entry.latest = task;
+        if (force) entry.forced = task;
+      }
+      const res = await task;
+      if (entry.latest !== task) return;
+      entry.snapshot = res;
+      if (activeRequest.current === request) setSnapshot(res);
     } catch (e) {
-      if (activeRequest.current === request && !cachedFullTreeSnapshot) {
+      if (activeRequest.current === request && entry.latest === task && !entry.snapshot) {
         setError(String(e));
       }
     } finally {
+      if (entry.forced === task) entry.forced = undefined;
       if (activeRequest.current === request) {
         setLoading(false);
         setRefreshing(false);
       }
+      if (trees.size > 8) {
+        for (const [key, value] of trees) {
+          if (key !== treeKey && !value.forced) trees.delete(key);
+          if (trees.size <= 8) break;
+        }
+      }
     }
-  }, []);
+  }, [treeKey]);
 
   useEffect(() => {
     void fetchSnapshot(false);
-    return () => { activeRequest.current = 0; };
+    return () => { activeRequest.current++; };
   }, [fetchSnapshot, refreshTrigger]);
 
   const effectiveQuery = deferredSearchQuery ?? searchQuery;

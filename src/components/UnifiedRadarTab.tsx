@@ -1658,6 +1658,8 @@ export function UnifiedRadarTab({
       <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
       {displayMode === "tree" ? (
         <AgentTreeWorkbench
+          key={JSON.stringify([[...enabledEngines].sort(), t3HomeOverride, settings.orcaCliPath])}
+          orcaCliPath={settings.orcaCliPath}
           projects={projects}
           enabledEngines={enabledEngines}
           engineFilter={engineFilter}
