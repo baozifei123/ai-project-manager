@@ -228,12 +228,14 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
             Ok(())
         }
 
-        "update" => {
+        "update" | "set-stage" | "hide" | "unhide" => {
             let projects = db.list_projects()?;
             let target = args.get("project").or_else(|| args.positionals.first().map(|s| s.as_str()));
             let p = require_project(&projects, target)?;
 
-            let stage = args.get("stage").map(parse_stage).transpose()?;
+            let stage = if sub == "set-stage" {
+                Some(parse_stage(args.get("stage").or_else(|| args.positionals.get(usize::from(!args.has("project"))).map(String::as_str)).ok_or("请指定阶段")?)?)
+            } else { args.get("stage").map(parse_stage).transpose()? };
             let priority = args.get("priority").map(parse_priority).transpose()?;
             let group_name = args.get("group").map(|s| s.to_string());
             let display_name = args.get("name").map(|s| s.to_string());
@@ -252,9 +254,9 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
             } else {
                 None
             };
-            let is_hidden = if args.has("hide") {
+            let is_hidden = if sub == "hide" || args.has("hide") {
                 Some(true)
-            } else if args.has("unhide") {
+            } else if sub == "unhide" || args.has("unhide") {
                 Some(false)
             } else {
                 None
@@ -326,6 +328,9 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                 p.clone()
             };
 
+            if updated.stage != p.stage || updated.is_hidden != p.is_hidden {
+                ai_project_manager_lib::orca::flush_stage_changes(db, Some(&updated.id));
+            }
             let label = project_label(&updated);
             if let Some(star_val) = is_starred {
                 if star_val {
@@ -450,6 +455,7 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                     preferred_ai_engine: None,
                 })?;
             }
+            ai_project_manager_lib::orca::flush_stage_changes(db, Some(&rec.id));
             let val = json!({
                 "ok": true,
                 "project": {

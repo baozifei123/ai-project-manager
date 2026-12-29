@@ -406,6 +406,9 @@ fn transition_with_mode(
             } else {
                 p.stage.clone()
             };
+            if p.stage != stage || p.is_hidden != archive {
+                crate::orca::queue_stage_change(&tx, &p.id)?;
+            }
             tx.execute(
                 "UPDATE projects SET stage=?1,is_hidden=?2,updated_at=?3 WHERE id=?4",
                 params![stage.as_str(), archive, Utc::now().to_rfc3339(), p.id],
@@ -423,6 +426,7 @@ fn transition_with_mode(
         tx.commit().map_err(|e| e.to_string())
     })?;
     crate::telemetry::bump_telemetry_epoch();
+    crate::orca::flush_stage_changes(db, None);
     Ok(())
 }
 

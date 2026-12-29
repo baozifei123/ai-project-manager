@@ -1096,6 +1096,7 @@ impl Database {
             .get_project(&input.id)?
             .ok_or_else(|| "项目不存在".to_string())?;
 
+        let previous = (proj.stage.clone(), proj.is_hidden);
         if let Some(dn) = input.display_name {
             let trimmed = dn.trim().to_string();
             proj.display_name = if trimmed.is_empty() { None } else { Some(trimmed) };
@@ -1175,8 +1176,9 @@ impl Database {
         let commands_json =
             serde_json::to_string(&proj.custom_commands).unwrap_or_else(|_| "[]".to_string());
 
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute(
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
             "UPDATE projects
              SET display_name = ?1, stage = ?2, current_focus = ?3, tags_json = ?4, is_pinned = ?5,
                  skip_github_check = ?6, skip_version_check = ?7, skip_review_check = ?8, commands_json = ?9,
@@ -1203,6 +1205,10 @@ impl Database {
             ],
         )
         .map_err(|e| e.to_string())?;
+        if previous.0 != proj.stage || previous.1 != proj.is_hidden {
+            crate::orca::queue_stage_change(&tx, &proj.id)?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
         crate::telemetry::bump_telemetry_epoch();
         Ok(proj)
     }
@@ -2755,7 +2761,7 @@ impl Database {
         Self::get_settings_on(&conn)
     }
 
-    fn get_settings_on(conn: &Connection) -> Result<AppSettings, String> {
+    pub(crate) fn get_settings_on(conn: &Connection) -> Result<AppSettings, String> {
         let mut settings = AppSettings::default();
         let mut has_primary_workbench = false;
         let mut stmt = conn

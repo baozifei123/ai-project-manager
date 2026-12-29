@@ -8,6 +8,8 @@
 //! - Offline reads gracefully fall back to the ULTE `telemetry_orca_sessions` snapshot in `data.db`.
 //! - NEVER calls `orca open` automatically to wake a closed Orca desktop app.
 
+mod stage;
+pub use stage::*;
 pub mod actions;
 pub mod cli;
 pub mod floating_ball;

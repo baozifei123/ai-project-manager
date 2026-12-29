@@ -1273,11 +1273,16 @@ pub fn sync_projects_to_orca(
 
     for p in &candidates {
         let label = project_label(p);
-        if p.is_missing || !std::path::Path::new(&p.path).is_dir() {
-            skipped_missing.push(label);
-            continue;
-        }
         let pk = path_key(&p.path);
+        if !existing_map.contains_key(&pk) {
+            if req.sync_visibility && should_hide_in_orca(p) {
+                continue;
+            }
+            if !std::path::Path::new(&p.path).is_dir() {
+                skipped_missing.push(label);
+                continue;
+            }
+        }
         processed_keys.insert(pk.clone());
 
         let (repo_selector, currently_hidden) = if let Some((repo_id, is_hidden)) =
@@ -1431,7 +1436,7 @@ pub fn sync_single_project_stage_to_orca(
     cli_path_override: Option<&str>,
     project: &ProjectRecord,
 ) -> Result<bool, String> {
-    if project.is_missing || project.path.trim().is_empty() {
+    if project.path.trim().is_empty() {
         return Ok(false);
     }
     let repos = fetch_orca_repos(cli_path_override, true).map_err(|e| e.to_string())?;

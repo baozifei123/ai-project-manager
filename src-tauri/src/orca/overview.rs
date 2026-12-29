@@ -114,6 +114,7 @@ pub fn get_orca_overview(
         }
     };
 
+    super::flush_stage_changes(db, None);
     let repos = fetch_orca_repos(cli_path_override, force_refresh).unwrap_or_default();
     let now_ts = now_unix_secs();
     let (worktrees, sessions) = parse_worktree_ps_result(&ps_env.result, &repos, now_ts);

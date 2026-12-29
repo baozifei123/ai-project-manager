@@ -52,6 +52,7 @@ pub fn module_help(module: &str) -> &'static str {
 子命令:
   list    [--stage s1,s2] [--group name] [--priority high|medium|low] [--starred] [--hidden] [--query q]
   show    [<id|name|path>]                       查看项目详情上下文（默认当前目录）
+  set-stage <project> <stage> | hide <project> | unhide <project>
   update  [<id|name|path>] [--stage ...] [--priority ...] [--group ...] [--name ...]
                            [--focus ...] [--pin|--unpin] [--star|--unstar] [--hide|--unhide] [--sync]
   add     <dir-path> [--stage active|...]        手动纳管本地目录
