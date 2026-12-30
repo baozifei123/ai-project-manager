@@ -1642,7 +1642,14 @@ pub fn save_settings(
     crate::sync_floating_ball(&app, saved.floating_ball_enabled);
     let _ = app.emit("floating-ball-mode-changed", &saved.floating_ball_display_mode);
     let _ = app.emit("floating-ball-theme-changed", &saved.floating_ball_theme);
-    let _ = app.emit("floating-ball-max-items-changed", saved.floating_ball_max_items);
+    let _ = app.emit(
+        "floating-ball-max-items-changed",
+        saved.floating_ball_max_items,
+    );
+    let _ = app.emit(
+        "floating-ball-group-children-changed",
+        saved.floating_ball_group_children,
+    );
     let _ = app.emit("settings-changed", ());
     Ok(saved)
 }
@@ -3655,7 +3662,12 @@ pub async fn get_t3_floating_ball_snapshot(
     run_blocking(move || {
         let eff = resolve_effective_t3_home(&db, home_override);
         let (baseline_at, watermarks) = db.get_unread_watermarks()?;
-        crate::t3code::get_t3_floating_ball_snapshot(eff.as_deref(), &baseline_at, &watermarks)
+        crate::t3code::get_t3_floating_ball_snapshot(
+            eff.as_deref(),
+            &baseline_at,
+            &watermarks,
+            db.get_settings()?.floating_ball_group_children,
+        )
     })
     .await
 }
@@ -4681,6 +4693,7 @@ pub async fn get_orca_floating_ball_snapshot(
             &db,
             override_path.as_deref(),
             &projects,
+            db.get_settings()?.floating_ball_group_children,
         ))
     })
     .await

@@ -1010,6 +1010,7 @@ export interface AppSettings {
   orcaDefaultAgent?: string;
   orcaDefaultSurface?: "" | "chat" | "terminal";
   floatingBallShowOrca?: boolean;
+  floatingBallGroupChildren?: boolean;
   orcaAutoSyncStage?: boolean;
   primaryWorkbench?: PrimaryWorkbenchMode;
   t3ArchiveMode?: boolean;
@@ -2200,6 +2201,8 @@ export interface T3ExportMarkdownReport {
 }
 
 export interface T3FloatingBallSession {
+  children?: T3FloatingBallSession[];
+  inlineParentId?: string | null;
   threadId: string;
   projectId: string;
   projectTitle: string;
@@ -3165,6 +3168,7 @@ export interface OrcaRepoEntry {
 }
 
 export interface OrcaSubagentNode {
+  unread?: boolean;
   id: string;
   title: string;
   state: "working" | "blocked" | "waiting" | "done" | string;
@@ -3268,6 +3272,8 @@ export interface OrcaOverview {
 }
 
 export interface OrcaFloatingBallSession {
+  children?: OrcaFloatingBallSession[];
+  inlineParentId?: string | null;
   orcaSessionId: string;
   kind: string;
   subAgent: string;

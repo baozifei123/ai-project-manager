@@ -187,10 +187,11 @@ pub fn get_orca_floating_ball_snapshot(
     db: &Database,
     cli_path_override: Option<&str>,
     projects: &[ProjectRecord],
+    group_children: bool,
 ) -> OrcaFloatingBallSnapshot {
     let ov = fetch_lightweight_orca_fb_overview(db, cli_path_override, projects);
     let (baseline, marks) = db.get_unread_watermarks().unwrap_or_default();
-    snapshot_from_overview_at(ov, &baseline, &marks, now_unix_secs())
+    project_orca_snapshot(ov, &baseline, &marks, now_unix_secs(), group_children)
 }
 
 #[derive(Default)]
@@ -323,11 +324,22 @@ fn is_untouched_bot_bootstrap_session(s: &OrcaAgentSession) -> bool {
     s.is_bot_home && prompt.is_empty() && s.title.trim().eq_ignore_ascii_case(bot)
 }
 
+#[cfg(test)]
 pub(super) fn snapshot_from_overview_at(
     ov: OrcaOverview,
     baseline: &str,
     marks: &HashMap<String, String>,
     now_ts: i64,
+) -> OrcaFloatingBallSnapshot {
+    project_orca_snapshot(ov, baseline, marks, now_ts, false)
+}
+
+pub(super) fn project_orca_snapshot(
+    ov: OrcaOverview,
+    baseline: &str,
+    marks: &HashMap<String, String>,
+    now_ts: i64,
+    group_children: bool,
 ) -> OrcaFloatingBallSnapshot {
     if !ov.online {
         return OrcaFloatingBallSnapshot {
@@ -363,6 +375,7 @@ pub(super) fn snapshot_from_overview_at(
         }
     }
 
+    let mut parents = HashMap::new();
     let mut folded_indices: HashSet<usize> = HashSet::new();
     let mut children_by_parent: HashMap<usize, ParentChildSummary> = HashMap::new();
 
@@ -388,6 +401,13 @@ pub(super) fn snapshot_from_overview_at(
         let Some(p_idx) = parent_idx.filter(|&p| p != idx) else {
             continue;
         };
+        if group_children {
+            parents.insert(
+                s.orca_session_id.clone(),
+                ov.sessions[p_idx].orca_session_id.clone(),
+            );
+            continue;
+        }
         if !should_fold_child_into_parent(s, &ov.sessions[p_idx]) {
             continue;
         }
@@ -441,11 +461,47 @@ pub(super) fn snapshot_from_overview_at(
         }
     }
 
+    let mut inline = Vec::new();
     // 1b. Fold inline subagents (`ag.children`, e.g. `invoke_subagent` / Claude Agent / Codex
     //     subagent nodes) into their owning parent session so live background subtasks never let
     //     the parent appear idle and collapse the floating ball.
     for (idx, s) in ov.sessions.iter().enumerate() {
-        if s.is_archived || folded_indices.contains(&idx) || s.children.is_empty() {
+        if (s.is_archived && !group_children)
+            || folded_indices.contains(&idx)
+            || s.children.is_empty()
+        {
+            continue;
+        }
+        if group_children {
+            for child in &s.children {
+                if child.state == "done"
+                    && !child.unread
+                    && !is_error_outcome(child.outcome.as_deref())
+                {
+                    continue;
+                }
+                let id = format!("inline:{}:{}", s.orca_session_id, child.id);
+                parents.insert(id.clone(), s.orca_session_id.clone());
+                inline.push(OrcaAgentSession {
+                    orca_session_id: id,
+                    kind: s.kind.clone(),
+                    worktree_id: s.worktree_id.clone(),
+                    worktree_path: s.worktree_path.clone(),
+                    workspace_kind: s.workspace_kind.clone(),
+                    terminal_handle: s.terminal_handle.clone(),
+                    state: child.state.clone(),
+                    outcome: child.outcome.clone(),
+                    interrupted: child.state == "interrupted",
+                    unread: child.unread,
+                    title: child.title.clone(),
+                    updated_ts: child.updated_ts,
+                    state_started_at: chrono::DateTime::from_timestamp(child.updated_ts, 0)
+                        .map(|dt| dt.to_rfc3339()),
+                    tool_name: child.tool_name.clone(),
+                    sub_agent: child.agent_type.clone().unwrap_or_default(),
+                    ..Default::default()
+                });
+            }
             continue;
         }
         let summary = children_by_parent.entry(idx).or_default();
@@ -504,7 +560,8 @@ pub(super) fn snapshot_from_overview_at(
     let mut unread_count = 0usize;
     let mut sessions = Vec::new();
 
-    for (idx, s) in ov.sessions.iter().enumerate() {
+    let owners: HashSet<_> = parents.values().collect();
+    for (idx, s) in ov.sessions.iter().chain(&inline).enumerate() {
         if s.is_archived || folded_indices.contains(&idx) {
             continue;
         }
@@ -520,12 +577,22 @@ pub(super) fn snapshot_from_overview_at(
 
         // Drop hidden/unlisted sessions, orphan folded children, and untouched Bot Home
         // bootstrap welcome sessions once they are idle.
-        if !is_live && (s.unlisted || s.folded_child || is_untouched_bot_bootstrap_session(s)) {
+        let is_inline = idx >= ov.sessions.len();
+        let is_owner = owners.contains(&s.orca_session_id);
+        let is_worker = s.parent_pane_key.is_some() || s.folded_child || is_inline;
+        if !is_live
+            && !(group_children && (is_worker || is_owner))
+            && (s.unlisted || s.folded_child || is_untouched_bot_bootstrap_session(s))
+        {
             continue;
         }
 
-        let own_is_error = !is_live && is_error_outcome(s.outcome.as_deref());
-        let own_is_interrupted = !is_live && !own_is_error && s.interrupted;
+        let own_is_error = !is_live
+            && (is_error_outcome(s.outcome.as_deref())
+                || (group_children && matches!(s.state.as_str(), "failed" | "rate_limited")));
+        let own_is_interrupted = !is_live
+            && !own_is_error
+            && (s.interrupted || (group_children && s.state == "interrupted"));
         let bubbled_failure = if !is_live && !own_is_error && !own_is_interrupted {
             summary.and_then(|c| c.failure.as_ref())
         } else {
@@ -563,7 +630,7 @@ pub(super) fn snapshot_from_overview_at(
             && (s.unread || has_unseen_failure)
             && effective_updated_ts > effective_seen;
 
-        if !is_live && !unread {
+        if !is_live && !unread && !is_owner {
             continue;
         }
 
@@ -592,7 +659,11 @@ pub(super) fn snapshot_from_overview_at(
             unread_count += 1;
         }
 
-        let effective_state = if is_blocked {
+        let effective_state = if !is_live && !unread {
+            "idle".to_string()
+        } else if group_children && s.state == "rate_limited" {
+            "rate_limited".to_string()
+        } else if is_blocked {
             if s.state == "waiting" && !has_blocked_subagent {
                 "waiting".to_string()
             } else {
@@ -631,6 +702,11 @@ pub(super) fn snapshot_from_overview_at(
         };
 
         sessions.push(OrcaFloatingBallSession {
+            children: Vec::new(),
+            inline_parent_id: parents
+                .get(&s.orca_session_id)
+                .filter(|_| is_inline)
+                .cloned(),
             orca_session_id: s.orca_session_id.clone(),
             kind: s.kind.clone(),
             sub_agent: s.sub_agent.clone(),
@@ -641,7 +717,11 @@ pub(super) fn snapshot_from_overview_at(
                 s.outcome.clone()
             },
             unread,
-            title: s.title.clone(),
+            title: if group_children && is_worker {
+                child_display_label(s)
+            } else {
+                s.title.clone()
+            },
             preview: clean_orca_preview(s),
             worktree_id: s.worktree_id.clone(),
             worktree_path: s.worktree_path.clone(),
@@ -665,6 +745,15 @@ pub(super) fn snapshot_from_overview_at(
         });
     }
 
+    if group_children {
+        let (grouped, counts) = crate::floating_ball_groups::group_rows(sessions, &parents);
+        sessions = grouped;
+        live_count = counts.live;
+        working_count = counts.working;
+        waiting_count = counts.waiting;
+        blocked_count = counts.blocked;
+        unread_count = counts.unread;
+    }
     OrcaFloatingBallSnapshot {
         online: ov.online,
         from_cache: ov.from_cache,

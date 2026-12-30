@@ -464,6 +464,10 @@ pub struct T3ExportMarkdownReport {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct T3FloatingBallSession {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Self>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_parent_id: Option<String>,
     pub thread_id: String,
     pub project_id: String,
     pub project_title: String,

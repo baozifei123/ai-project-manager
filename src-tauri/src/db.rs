@@ -2943,6 +2943,9 @@ impl Database {
                         _ => String::new(),
                     };
                 }
+                "floating_ball_group_children" => {
+                    settings.floating_ball_group_children = v != "false" && v != "0";
+                }
                 "floating_ball_show_orca" => {
                     settings.floating_ball_show_orca = v != "false" && v != "0";
                 }
@@ -3227,6 +3230,10 @@ impl Database {
                     "chat" | "terminal" => settings.orca_default_surface.clone(),
                     _ => String::new(),
                 },
+            ),
+            (
+                "floating_ball_group_children",
+                settings.floating_ball_group_children.to_string(),
             ),
             (
                 "floating_ball_show_orca",

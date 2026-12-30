@@ -82,6 +82,7 @@ fn resolve_t3_floating_ball_online(raw_online: bool, has_runtime_file: bool) -> 
 
 struct Projection {
     version: i64,
+    group_children: bool,
     baseline: String,
     marks: HashMap<String,String>,
     snapshot: T3FloatingBallSnapshot,
@@ -96,19 +97,39 @@ struct Reader {
 }
 
 impl Reader {
-    fn snapshot(&mut self, baseline: &str, marks: &HashMap<String,String>) -> Result<T3FloatingBallSnapshot,String> {
-        let version = self.conn.query_row("PRAGMA data_version", [], |r| r.get(0)).map_err(|e|e.to_string())?;
+    fn snapshot(
+        &mut self,
+        baseline: &str,
+        marks: &HashMap<String, String>,
+        group_children: bool,
+    ) -> Result<T3FloatingBallSnapshot, String> {
+        let version = self
+            .conn
+            .query_row("PRAGMA data_version", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
         if let Some(p) = &self.projection {
             // Age-dependent windows and workflow deadlines must eventually expire even without writes.
-            if p.version==version && p.snapshot.server_online==self.online && p.baseline==baseline && p.marks==*marks
-                && p.at.elapsed()<Duration::from_secs(60) {
+            if p.group_children == group_children
+                && p.version == version
+                && p.snapshot.server_online == self.online
+                && p.baseline == baseline
+                && p.marks == *marks
+                && p.at.elapsed() < Duration::from_secs(60)
+            {
                 return Ok(p.snapshot.clone());
             }
         }
         let tx = self.conn.transaction().map_err(|e|e.to_string())?;
-        let snapshot = query_t3_floating_ball_snapshot_from_conn(&tx,self.online,baseline,marks)?;
-        tx.commit().map_err(|e|e.to_string())?;
-        self.projection=Some(Projection { version, baseline:baseline.into(),marks:marks.clone(),snapshot:snapshot.clone(),at:Instant::now() });
+        let snapshot = project_t3_snapshot(&tx, self.online, baseline, marks, group_children)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        self.projection = Some(Projection {
+            version,
+            group_children,
+            baseline: baseline.into(),
+            marks: marks.clone(),
+            snapshot: snapshot.clone(),
+            at: Instant::now(),
+        });
         Ok(snapshot)
     }
 }
@@ -118,6 +139,7 @@ pub fn get_t3_floating_ball_snapshot(
     home_override: Option<&str>,
     baseline_at: &str,
     watermarks: &HashMap<String, String>,
+    group_children: bool,
 ) -> Result<T3FloatingBallSnapshot, String> {
     let t3_home = resolve_t3_home(home_override);
     let mut readers = READERS.get_or_init(Default::default).lock().map_err(|e|e.to_string())?;
@@ -147,8 +169,10 @@ pub fn get_t3_floating_ball_snapshot(
         reader.online = resolve_t3_floating_ball_online(rt.as_ref().is_some_and(|r|env::check_tcp_alive(&r.host,r.port)),rt.is_some());
         reader.probe=Some(Instant::now());
     }
-    let result=reader.snapshot(baseline_at,watermarks);
-    if result.is_err() {readers.remove(&t3_home);}
+    let result = reader.snapshot(baseline_at, watermarks, group_children);
+    if result.is_err() {
+        readers.remove(&t3_home);
+    }
     result
 }
 
@@ -833,6 +857,15 @@ pub(super) fn load_t3_failure_details(
 pub(super) struct T3Subagents {
     pub(super) parents: HashMap<String, String>,
     pub(super) by_parent: HashMap<String, ParentSubagentSummary>,
+    projected: HashMap<String, ProjectedChild>,
+}
+
+struct ProjectedChild {
+    inline: bool,
+    title: Option<String>,
+    status: String,
+    start: String,
+    end: String,
 }
 
 #[derive(Default)]
@@ -853,6 +886,7 @@ pub(super) struct SubagentFailure {
 }
 
 pub(super) struct SubagentSnapshotContext<'a> {
+    group_children: bool,
     pub(super) pending: &'a HashMap<String, String>,
     pub(super) cutoff_24h: &'a str,
     pub(super) cutoff_72h: &'a str,
@@ -905,6 +939,7 @@ pub(super) fn load_t3_subagents(
     let columns = [
         "thread_id",
         "child_thread_id",
+        "subagent_id",
         "status",
         "origin",
         "started_at",
@@ -921,10 +956,12 @@ pub(super) fn load_t3_subagents(
     let Ok(mut rows) = stmt.query([]) else {
         return result;
     };
+    let mut ordinal = 0;
     while let Ok(Some(row)) = rows.next() {
+        ordinal += 1;
         let field = |name: &str| row.get::<_, String>(name).unwrap_or_default();
         let parent = field("thread_id");
-        let child = field("child_thread_id");
+        let child = field("child_thread_id").trim().to_string();
         if !child.is_empty() {
             result.parents.insert(child.clone(), parent.clone());
         }
@@ -941,6 +978,85 @@ pub(super) fn load_t3_subagents(
                 status.as_str(),
                 "completed" | "failed" | "interrupted" | "cancelled"
             ) && (child_run.is_some_and(|r| is_live_t3_status(&r.status)) || child_waiting));
+        if let Some(ctx) = snapshot.as_ref().filter(|ctx| ctx.group_children) {
+            let inline = child.is_empty();
+            let status = if !inline && matches!(status.as_str(), "" | "idle") {
+                child_run.map_or(status.as_str(), |r| r.status.as_str())
+            } else {
+                status.as_str()
+            };
+            let terminal = matches!(
+                status,
+                "completed" | "failed" | "interrupted" | "rate_limited" | "cancelled"
+            );
+            let mut end = field("completed_at");
+            if end.is_empty() && terminal {
+                end = child_run
+                    .map(|r| r.completed_at.clone())
+                    .unwrap_or_default();
+                // A metadata update alone is not a new completion.
+                if end.is_empty() && status != "completed" {
+                    end = field("updated_at");
+                }
+            }
+            // Inline successes have no thread unread signal. A terminal projection
+            // wins over a stale running child even when it carries no timestamp.
+            let recent = terminal && ts_gte(&end, ctx.cutoff_72h);
+            let active = !terminal && (live || matches!(status, "blocked" | "working"));
+            if active || (recent && (!inline || status != "completed")) {
+                let id = if inline {
+                    let sid = field("subagent_id");
+                    let sid = if sid.is_empty() {
+                        ordinal.to_string()
+                    } else {
+                        sid
+                    };
+                    format!("inline:{parent}:{sid}")
+                } else {
+                    child.clone()
+                };
+                let start = field("started_at");
+                result.parents.insert(id.clone(), parent.clone());
+                result.projected.insert(
+                    id,
+                    ProjectedChild {
+                        inline,
+                        // The candidate row already supplies a fallback title, avoid a query per child.
+                        title: subagent_title(conn, row, ""),
+                        status: if active
+                            && !is_live_t3_status(status)
+                            && !matches!(status, "blocked" | "working")
+                        {
+                            if child_waiting { "waiting" } else { "running" }.into()
+                        } else {
+                            status.to_string()
+                        },
+                        start,
+                        end,
+                    },
+                );
+                let summary = result.by_parent.entry(parent).or_default();
+                if active {
+                    summary.active_subagent_count += 1;
+                    if !inline {
+                        summary.active_child_ids.push(child);
+                    }
+                }
+            } else if terminal && !inline && child_run.is_some_and(|r| is_live_t3_status(&r.status))
+            {
+                result.projected.insert(
+                    child,
+                    ProjectedChild {
+                        inline: false,
+                        title: None,
+                        status: status.to_string(),
+                        start: String::new(),
+                        end,
+                    },
+                );
+            }
+            continue;
+        }
         if online && live {
             let summary = result.by_parent.entry(parent).or_default();
             summary.active_subagent_count += 1;
@@ -1044,6 +1160,16 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
     baseline_at: &str,
     watermarks: &HashMap<String, String>,
 ) -> Result<T3FloatingBallSnapshot, String> {
+    project_t3_snapshot(conn, server_online, baseline_at, watermarks, false)
+}
+
+pub(super) fn project_t3_snapshot(
+    conn: &Connection,
+    server_online: bool,
+    baseline_at: &str,
+    watermarks: &HashMap<String, String>,
+    group_children: bool,
+) -> Result<T3FloatingBallSnapshot, String> {
     if !table_exists(conn, "orchestration_v2_projection_threads") {
         return Ok(T3FloatingBallSnapshot {
             server_online,
@@ -1107,12 +1233,13 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
     // persistently visible until resolved or explicitly dismissed.
     let (failure_by_run_id, failure_by_thread_id) = load_t3_failure_details(conn, &cutoff_72h);
 
-    let subagents = load_t3_subagents(
+    let mut subagents = load_t3_subagents(
         conn,
         &latest_run_by_thread,
         &waiting_thread_ids,
         server_online,
         Some(SubagentSnapshotContext {
+            group_children,
             pending: &pending_request_at,
             cutoff_24h: &cutoff_24h,
             cutoff_72h: &cutoff_72h,
@@ -1163,6 +1290,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         )
         .map_err(|e| format!("查询 T3 悬浮窗会话失败: {e}"))?;
 
+    #[derive(Default)]
     struct CandidateThreadRow {
         thread_id: String,
         project_id: String,
@@ -1199,6 +1327,13 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
     }
 
     // The parent may have stopped updating days ago, or fallen outside the top 120.
+    if group_children {
+        for tid in manual_unread_by_thread.keys() {
+            if let Some(parent) = subagents.parents.get(tid) {
+                subagents.by_parent.entry(parent.clone()).or_default();
+            }
+        }
+    }
     if !manual_unread_by_thread.is_empty()
         || !subagents.by_parent.is_empty()
         || !waiting_thread_ids.is_empty()
@@ -1217,6 +1352,12 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             for tid in manual_unread_by_thread
                 .keys()
                 .chain(subagents.by_parent.keys())
+                .chain(
+                    subagents
+                        .projected
+                        .keys()
+                        .filter(|id| !subagents.projected[*id].inline),
+                )
                 .chain(waiting_thread_ids.iter())
             {
                 if seen_candidate_ids.contains(tid) {
@@ -1226,8 +1367,14 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
                     .by_parent
                     .get(tid)
                     .is_some_and(|s| s.active_subagent_count > 0)
-                    || waiting_thread_ids.contains(tid);
-                if let Ok(row) = single_stmt.query_row(rusqlite::params![tid, live], map_candidate_row) {
+                    || waiting_thread_ids.contains(tid)
+                    || subagents.projected.get(tid).is_some_and(|c| {
+                        is_live_t3_status(&c.status)
+                            || matches!(c.status.as_str(), "working" | "blocked")
+                    });
+                if let Ok(row) =
+                    single_stmt.query_row(rusqlite::params![tid, live], map_candidate_row)
+                {
                     seen_candidate_ids.insert(row.thread_id.clone());
                     candidate_rows.push(row);
                 }
@@ -1235,6 +1382,26 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         }
     }
 
+    // Projection-only workers (including native agents) have no thread row.
+    // A thread deliberately archived/deleted must not be recreated here.
+    if group_children {
+        let mut exists = conn
+            .prepare("SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ?1")
+            .map_err(|e| e.to_string())?;
+        for (id, child) in &subagents.projected {
+            if seen_candidate_ids.contains(id)
+                || (!child.inline && exists.exists([id]).unwrap_or(true))
+            {
+                continue;
+            }
+            candidate_rows.push(CandidateThreadRow {
+                thread_id: id.clone(),
+                title: child.title.clone().unwrap_or_else(|| "子代理".into()),
+                updated_at: child.start.clone(),
+                ..Default::default()
+            });
+        }
+    }
     let mut sessions: Vec<T3FloatingBallSession> = Vec::new();
     let mut live_count = 0usize;
     let mut working_count = 0usize;
@@ -1264,9 +1431,34 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         }
         // Skip genuine subagent threads in floating ball, but NEVER drop user-created
         // fork / handoff / compact threads (`relationshipToParent: "fork"`).
-        if is_t3_subagent_thread(&thread_id, &payload, Some(&subagents.parents)) {
+        let is_child = is_t3_subagent_thread(&thread_id, &payload, Some(&subagents.parents));
+        if !group_children && is_child {
             continue;
         }
+        if group_children {
+            let relationship = payload
+                .pointer("/lineage/relationshipToParent")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if matches!(relationship.as_str(), "fork" | "handoff" | "compact")
+                || (relationship.is_empty() && !payload["forkedFrom"].is_null())
+            {
+                subagents.parents.remove(&thread_id);
+                subagents.projected.remove(&thread_id);
+            } else if is_child {
+                if let Some(parent) = payload
+                    .pointer("/lineage/parentThreadId")
+                    .and_then(Value::as_str)
+                {
+                    subagents
+                        .parents
+                        .entry(thread_id.clone())
+                        .or_insert_with(|| parent.to_string());
+                }
+            }
+        }
+        let child = subagents.projected.get(&thread_id);
 
         let provider = payload
             .get("modelSelection")
@@ -1282,10 +1474,20 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
 
         let latest_run = latest_run_by_thread.get(&thread_id);
         let run_id = latest_run.map(|r| r.run_id.as_str()).unwrap_or("");
-        let own_status = latest_run.map_or("idle", |r| r.status.as_str());
-        let run_requested_at = latest_run.map_or("", |r| r.requested_at.as_str());
-        let own_is_running = server_online && is_live_t3_status(own_status);
-        let summary = subagents.by_parent.get(&thread_id);
+        let own_status = child
+            .map(|c| c.status.as_str())
+            .unwrap_or_else(|| latest_run.map_or("idle", |r| r.status.as_str()));
+        let run_requested_at = child
+            .map(|c| c.start.as_str())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| latest_run.map_or("", |r| r.requested_at.as_str()));
+        let own_is_running = server_online
+            && (is_live_t3_status(own_status)
+                || (child.is_some() && matches!(own_status, "working" | "blocked")));
+        let summary = subagents
+            .by_parent
+            .get(&thread_id)
+            .filter(|_| !group_children);
         let active_subagent_count = summary.map_or(0, |s| s.active_subagent_count);
         let (pt_wait_count, pt_wait_title) = if server_online {
             resolve_t3_awaited_background_tasks(
@@ -1311,11 +1513,14 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         } else {
             None
         };
-        let is_actively_working = own_is_running || active_subagent_count > 0;
-        let is_waiting = server_online && !is_actively_working && waiting_task_count > 0;
+        let child_waiting = child.is_some() && own_status == "waiting";
+        let is_actively_working = (own_is_running && !child_waiting) || active_subagent_count > 0;
+        let is_waiting =
+            server_online && !is_actively_working && (waiting_task_count > 0 || child_waiting);
         let is_running = is_actively_working || is_waiting;
         let is_blocked = (own_is_running
-            && has_current_request(&pending_request_at, &thread_id, run_requested_at))
+            && (own_status == "blocked"
+                || has_current_request(&pending_request_at, &thread_id, run_requested_at)))
             || summary.is_some_and(|s| s.has_blocked_subagent);
 
         // Evaluate a background failure as the parent's terminal event, keeping the
@@ -1323,7 +1528,12 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         let bubbled = summary.and_then(|s| s.failure.as_ref());
         let (run_st, run_completed_at) = match bubbled {
             Some(f) => (f.status.as_str(), f.at.as_str()),
-            None => (own_status, latest_run.map_or("", |r| r.completed_at.as_str())),
+            None => (
+                own_status,
+                child
+                    .map(|c| c.end.as_str())
+                    .unwrap_or_else(|| latest_run.map_or("", |r| r.completed_at.as_str())),
+            ),
         };
 
         // Do NOT trust T3's `lastVisitedAt`: T3 automatically bumps `lastVisitedAt` ~15-60ms
@@ -1343,7 +1553,8 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         // True terminal-run unread check: notify on `completed`, `failed`, and `interrupted`
         // (keep user-initiated `cancelled` / `rolled_back` quiet). Metadata-only updates
         // (`thread.unarchive`, `pin`, `rename`, imported cards with no run) never false-trigger.
-        let is_notable_terminal = matches!(run_st, "completed" | "failed" | "interrupted");
+        let is_notable_terminal = matches!(run_st, "completed" | "failed" | "interrupted")
+            || (group_children && run_st == "rate_limited");
         let is_run_unread = !is_blocked
             && !is_running
             && !is_dismissed
@@ -1383,7 +1594,8 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         } else {
             None
         };
-        let is_rate_limited = failure_detail.is_some_and(|d| d.is_rate_limited);
+        let is_rate_limited = (group_children && run_st == "rate_limited")
+            || failure_detail.is_some_and(|d| d.is_rate_limited);
 
         // Only unresolved `rate_limited` runs remain sticky past read (up to 24h after `resetAt`,
         // or 72h when `resetAt` is absent). Plain `failed` runs follow the standard 24h unread
@@ -1403,7 +1615,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         };
         let is_sticky_issue = !is_blocked
             && !is_running
-            && run_st == "failed"
+            && matches!(run_st, "failed" | "rate_limited")
             && is_rate_limited
             && !run_completed_at.is_empty()
             && rate_limit_within_window
@@ -1423,11 +1635,14 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             false
         };
 
-        if !is_blocked && !is_running && !is_unread && !is_sticky_issue {
+        let quiet = !is_blocked && !is_running && !is_unread && !is_sticky_issue;
+        if quiet && !(group_children && subagents.by_parent.contains_key(&thread_id)) {
             continue;
         }
 
-        let (state, is_live) = if is_blocked {
+        let (state, is_live) = if quiet {
+            ("idle".to_string(), false)
+        } else if is_blocked {
             blocked_count += 1;
             live_count += 1;
             ("blocked".to_string(), true)
@@ -1443,7 +1658,9 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             if is_unread {
                 unread_count += 1;
             }
-            let st = if is_rate_limited {
+            let st = if group_children && run_st == "idle" && is_unread {
+                "completed".to_string()
+            } else if is_rate_limited {
                 "rate_limited".to_string()
             } else {
                 run_st.to_string()
@@ -1483,11 +1700,17 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             );
 
         sessions.push(T3FloatingBallSession {
+            children: Vec::new(),
+            inline_parent_id: subagents
+                .parents
+                .get(&thread_id)
+                .filter(|_| child.is_some_and(|c| c.inline))
+                .cloned(),
             thread_id,
             project_id,
             project_title,
             workspace_root: normalize_display_path(&workspace_root_raw),
-            title,
+            title: child.and_then(|c| c.title.clone()).unwrap_or(title),
             provider,
             state,
             is_live,
@@ -1525,6 +1748,16 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         });
     }
 
+    if group_children {
+        let (grouped, counts) =
+            crate::floating_ball_groups::group_rows(sessions, &subagents.parents);
+        sessions = grouped;
+        live_count = counts.live;
+        working_count = counts.working;
+        waiting_count = counts.waiting;
+        blocked_count = counts.blocked;
+        unread_count = counts.unread;
+    }
     sessions.sort_by(|a, b| {
         let rank = |s: &T3FloatingBallSession| {
             if s.is_live && s.state == "blocked" {
@@ -1579,19 +1812,27 @@ fn persistent_snapshot_hot_probe() {
     conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE probe(n)").unwrap();
     let home = std::env::var("AIPM_BENCH_T3_HOME").unwrap_or_else(|_|dir.path().display().to_string());
     let wm = HashMap::new();
-    let snapshot = || get_t3_floating_ball_snapshot(Some(&home),"",&wm).unwrap();
-    let start=Instant::now();
-    let first=snapshot();
-    let cold=start.elapsed();
-    let start=Instant::now();
-    for _ in 0..1000 { std::hint::black_box(snapshot()); }
-    println!("PERF T3 cold={cold:?} warm={:?} sessions={}",start.elapsed()/1000,first.sessions.len());
+    let snapshot = || get_t3_floating_ball_snapshot(Some(&home), "", &wm, false).unwrap();
+    let start = Instant::now();
+    let first = snapshot();
+    let cold = start.elapsed();
+    let start = Instant::now();
+    for _ in 0..1000 {
+        std::hint::black_box(snapshot());
+    }
+    println!(
+        "PERF T3 cold={cold:?} warm={:?} sessions={}",
+        start.elapsed() / 1000,
+        first.sessions.len()
+    );
     if home == dir.path().display().to_string() {
         conn.execute("INSERT INTO probe VALUES(1)",[]).unwrap();
         let mut map=READERS.get().unwrap().lock().unwrap();
         let r=map.get_mut(dir.path()).unwrap();
         let prev=r.projection.as_ref().unwrap().version;
-        r.snapshot("baseline",&wm).unwrap();
+        r.snapshot("baseline", &wm, false).unwrap();
+        r.snapshot("baseline", &wm, true).unwrap();
+        assert!(r.projection.as_ref().unwrap().group_children);
         assert_ne!(r.projection.as_ref().unwrap().version,prev);
         assert_eq!(r.projection.as_ref().unwrap().baseline,"baseline");
         map.remove(dir.path());

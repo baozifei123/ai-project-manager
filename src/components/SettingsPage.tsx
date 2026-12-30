@@ -1600,6 +1600,25 @@ export function SettingsPage({
 
               {(draft.floatingBallEnabled ?? true) && (
                 <div className="space-y-2 border-t border-[var(--border-hairline)] pt-2 text-[11px]">
+                  <label className="flex cursor-pointer items-center justify-between gap-3">
+                    <span>
+                      按主会话折叠子任务
+                      <span className="block text-[var(--text-muted)]">
+                        Orca 和 T3 Code 的子任务默认收起，需处理时会在主会话上提示
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-testid="settings-floating-ball-group-children"
+                      checked={draft.floatingBallGroupChildren ?? true}
+                      onChange={(e) => {
+                        const next = { ...draft, floatingBallGroupChildren: e.target.checked };
+                        setDraft(next);
+                        handleSaveSettings(next);
+                      }}
+                      className="h-4 w-4 rounded accent-[var(--accent-solid)]"
+                    />
+                  </label>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[var(--text-secondary)]">悬浮窗展开模式：</span>
                     <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-0.5">

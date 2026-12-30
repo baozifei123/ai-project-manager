@@ -405,6 +405,8 @@ pub fn resolve_unique_unread_t3_session_for_window_title<'a>(
 
     let matches: Vec<&T3FloatingBallSession> = sessions
         .iter()
+        .flat_map(|s| std::iter::once(s).chain(s.children.iter()))
+        .filter(|s| s.inline_parent_id.is_none())
         .filter(|s| t3_session_matches_clean_title(&clean_lower, s))
         .collect();
 
@@ -618,11 +620,9 @@ pub(crate) fn foreground_observer(app: tauri::AppHandle, db: crate::db::Database
             return active;
         };
 
-        let home_override = db
-            .get_settings()
-            .ok()
-            .map(|s| s.t3code_home_path.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let settings = db.get_settings().unwrap_or_default();
+        let home_override =
+            Some(settings.t3code_home_path.trim().to_string()).filter(|s| !s.is_empty());
         let Ok((baseline_at, watermarks)) = db.get_unread_watermarks() else {
             return active;
         };
@@ -630,6 +630,7 @@ pub(crate) fn foreground_observer(app: tauri::AppHandle, db: crate::db::Database
             home_override.as_deref(),
             &baseline_at,
             &watermarks,
+            settings.floating_ball_group_children,
         ) else {
             return active;
         };

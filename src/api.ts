@@ -665,7 +665,9 @@ export const api = {
   // Settings & backup
   getSettings: () => invoke<AppSettings>("get_settings"),
   saveSettings: (settings: AppSettings) =>
-    invoke<AppSettings>("save_settings", { settings }),
+    invoke<AppSettings>("save_settings", {
+      settings: { ...settings, floatingBallGroupChildren: settings.floatingBallGroupChildren ?? true },
+    }),
   getAutostartStatus: () => invoke<AutostartStatus>("get_autostart_status"),
   repairAutostart: (silentLaunch: boolean) =>
     invoke<AutostartStatus>("repair_autostart", { silentLaunch }),

@@ -724,6 +724,10 @@ pub(crate) fn parse_worktree_ps_result(
                     .any(|s| matches!(*s, "working" | "running" | "in_progress"))
                 {
                     "working".to_string()
+                } else if state_sources.contains(&"rate_limited") {
+                    "rate_limited".to_string()
+                } else if state_sources.contains(&"failed") {
+                    "failed".to_string()
                 } else {
                     "done".to_string()
                 };
@@ -927,7 +931,7 @@ fn parse_orca_inline_children(val: Option<&Value>, fallback_ts: i64) -> Vec<Orca
             .to_ascii_lowercase();
         let state = match raw_state.as_str() {
             "working" | "running" | "in_progress" => "working".to_string(),
-            "blocked" => "blocked".to_string(),
+            "blocked" | "interrupted" | "rate_limited" => raw_state.clone(),
             "waiting" | "awaiting_input" | "needs_input" => "waiting".to_string(),
             _ => "done".to_string(),
         };
@@ -956,6 +960,7 @@ fn parse_orca_inline_children(val: Option<&Value>, fallback_ts: i64) -> Vec<Orca
                 .or_else(|| obj.get("startedAt")),
         );
         out.push(OrcaSubagentNode {
+            unread: obj.get("unread").and_then(Value::as_bool).unwrap_or(false),
             id,
             title,
             state,

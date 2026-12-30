@@ -1,10 +1,12 @@
 import type {
   AiEngine, AppSettings, CodexFloatingBallSession, FloatingBallDisplayMode, FloatingBallThemeMode,
-  OrcaFloatingBallSession, OrcaFloatingBallSnapshot,
+  OrcaFloatingBallSession, OrcaFloatingBallSnapshot, T3FloatingBallSession,
 } from "../types";
+import { normalizeWinPathKey } from "./stealthUtils";
 import { isHostedByOrca } from "./unifiedRadar";
 
 export interface FloatingBallSessionLike {
+  children?: FloatingBallSessionLike[];
   state: string;
   isLive: boolean;
   isUnread?: boolean;
@@ -21,6 +23,96 @@ export interface FloatingBallSessionLike {
   waitingTaskCount?: number;
   waitingTaskTitle?: string | null;
   engine: AiEngine;
+}
+
+export interface NotableBallSession extends FloatingBallSessionLike {
+  children?: NotableBallSession[];
+  inlineParentId?: string | null;
+  id: string;
+  sessionId?: string | null;
+  markReadId: string;
+  name: string | null;
+  cwd: string | null;
+  latestRunId?: string | null;
+  failureClass?: string | null;
+  preview?: string;
+  t3Provider?: string;
+  activeProviderThreadId?: string | null;
+  contextUsedTokens?: number | null;
+  contextMaxTokens?: number | null;
+  orcaSubAgent?: string | null;
+  orcaKind?: string | null;
+  orcaWorktreeId?: string | null;
+  orcaWorktreePath?: string | null;
+  orcaWorkspaceKind?: string | null;
+  orcaBotName?: string | null;
+  orcaTerminalHandle?: string | null;
+  orcaToolName?: string | null;
+}
+
+export function orcaBallSession(o: OrcaFloatingBallSession): NotableBallSession {
+  return {
+    ...orcaBallStatus(o),
+    id: o.orcaSessionId,
+    markReadId: `orca:${o.orcaSessionId}`,
+    name: o.title || o.projectName || o.repoName,
+    cwd: o.projectPath || o.worktreePath || null,
+    updatedAt: o.updatedTs > 0 ? new Date(o.updatedTs * 1000).toISOString() : null,
+    startedAt: o.startedAt ?? null,
+    activeSubagentCount: o.activeSubagentCount ?? 0,
+    activeSubagentTitle: o.activeSubagentTitle ?? null,
+    failedSubagentTitle: o.failedSubagentTitle ?? null,
+    engine: "orca" as const,
+    preview: o.preview,
+    orcaSubAgent: o.subAgent,
+    orcaKind: o.kind,
+    orcaWorktreeId: o.worktreeId,
+    orcaWorktreePath: o.worktreePath,
+    orcaWorkspaceKind: o.workspaceKind,
+    orcaBotName: o.botName ?? null,
+    orcaTerminalHandle: o.terminalHandle,
+    orcaToolName: o.toolName ?? null,
+    inlineParentId: o.inlineParentId,
+    children: o.children?.map(child => {
+      const row = orcaBallSession(child);
+      // The legacy Orca main row treats waiting as an approval request. For
+      // grouped workers, only explicit blocks should wake or notify the user.
+      return child.state === "waiting" ? { ...row, state: "waiting" } : row;
+    }),
+  };
+}
+
+export function t3BallSession(t: T3FloatingBallSession): NotableBallSession {
+  return {
+    id: t.threadId,
+    markReadId: `t3:${t.threadId}`,
+    name: t.title || t.projectTitle,
+    cwd: t.workspaceRoot || null,
+    state: t.state,
+    isLive: t.isLive,
+    isUnread: t.isUnread,
+    markedUnreadAt: t.markedUnreadAt ?? null,
+    isStickyIssue: Boolean(t.isStickyIssue),
+    needsReply: Boolean(t.needsReply),
+    updatedAt: t.updatedAt,
+    startedAt: t.startedAt ?? null,
+    latestRunId: t.latestRunId ?? null,
+    failureClass: t.failureClass ?? null,
+    failureMessage: t.failureMessage ?? null,
+    activeSubagentCount: t.activeSubagentCount,
+    activeSubagentTitle: t.activeSubagentTitle,
+    failedSubagentTitle: t.failedSubagentTitle,
+    waitingTaskCount: t.waitingTaskCount,
+    waitingTaskTitle: t.waitingTaskTitle,
+    resetAt: t.resetAt ?? null,
+    engine: "t3" as const,
+    t3Provider: t.provider,
+    activeProviderThreadId: t.activeProviderThreadId ?? null,
+    contextUsedTokens: t.contextUsedTokens ?? null,
+    contextMaxTokens: t.contextMaxTokens ?? null,
+    inlineParentId: t.inlineParentId,
+    children: t.children?.map(t3BallSession),
+  };
 }
 
 export const floatingBallEngineTag: Record<AiEngine, string> = {
@@ -77,7 +169,7 @@ export function orcaBallStatus(
   const isUnread = !isLive && o.unread;
   const needsReply = isUnread && !isErr && !isInterrupted && Boolean(o.needsReply);
   return {
-    state: isBlocked
+    state: o.state === "idle" || o.state === "rate_limited" ? o.state : isBlocked
       ? "blocked"
       : isWorking
       ? "working"
@@ -298,8 +390,7 @@ function normalizeOrcaWorktreeKey(
 ): string | null {
   const id = worktreeId?.trim();
   if (id) return id.toLowerCase();
-  const p = worktreePath?.trim().replace(/[\\/]+$/, "");
-  return p ? p.replace(/\//g, "\\").toLowerCase() : null;
+  return normalizeWinPathKey(worktreePath ?? "") || null;
 }
 
 /**
@@ -358,7 +449,8 @@ export function sortFloatingBallSessions<T extends FloatingBallSessionLike>(
 ): T[] {
   return [...list].sort((a, b) => {
     const diff =
-      floatingBallSessionRank(a, nowMs) - floatingBallSessionRank(b, nowMs);
+      floatingBallSessionRank(ballGroupStatus(a, nowMs), nowMs) -
+      floatingBallSessionRank(ballGroupStatus(b, nowMs), nowMs);
     if (diff !== 0) return diff;
     const ta = a.updatedAt ? Date.parse(a.updatedAt) : NaN;
     const tb = b.updatedAt ? Date.parse(b.updatedAt) : NaN;
@@ -701,5 +793,153 @@ export function resolveFloatingBallThemeTarget(
     theme: mainSettings.theme,
     visualPreset: mainSettings.visualPreset ?? "neutral",
     uiDensity: "comfortable",
+  };
+}
+
+// Children of a child are summary data only. Preserve their original identities
+// for watermarks, notifications and quota recovery without rendering a third level.
+export function flattenBallSessions<T extends { children?: T[] }>(list: readonly T[]): T[] {
+  return list.flatMap(s => [s, ...(s.children ?? []).flatMap(c => [c, ...(c.children ?? [])])]);
+}
+
+export function ballGroupStatus(s: FloatingBallSessionLike, nowMs = Date.now()) {
+  let lead = s;
+  if (!s.children?.length) return s;
+  for (const child of flattenBallSessions(s.children)) {
+    if (lead.state === "idle" || (child.state !== "idle" &&
+        floatingBallSessionRank(child, nowMs) < floatingBallSessionRank(lead, nowMs))) {
+      lead = child;
+    }
+  }
+  return lead;
+}
+
+export function shouldNotifyBallSession(grouped: boolean, state: string) {
+  return !grouped || ["blocked", "failed", "rate_limited"].includes(state);
+}
+
+export function ballReadTargets(s: NotableBallSession) {
+  return [s, ...flattenBallSessions(s.children ?? []).filter(child => child.isUnread)];
+}
+
+export function ballReadSelectors(targets: NotableBallSession[], list: NotableBallSession[]) {
+  const marking = new Set(targets.map(s => s.markReadId));
+  const remaining = flattenBallSessions(list).filter(s => !marking.has(s.markReadId));
+  const selectors = new Set<string>();
+  for (const s of targets) {
+    if (s.inlineParentId) continue;
+    const selector = resolveOrcaWorktreeReadSelector(s, remaining);
+    if (selector) selectors.add(selector);
+  }
+  return selectors;
+}
+
+export function applyBallRead(
+  list: NotableBallSession[], ids: ReadonlySet<string>, clearSticky = false, keepRows = false
+): NotableBallSession[] {
+  return list.flatMap(s => {
+    const children = s.children && applyBallRead(s.children, ids, clearSticky);
+    const marked = ids.has(s.markReadId.toLowerCase());
+    const isUnread = !marked && s.isUnread;
+    const isStickyIssue = s.isStickyIssue && !(marked && clearSticky);
+    if (!keepRows && !s.isLive && !isUnread && !isStickyIssue && !children?.length) return [];
+    return [{
+      ...s, children, isUnread, isStickyIssue,
+      state: marked && !s.isLive && !isStickyIssue && children?.length ? "idle" : s.state,
+      markedUnreadAt: marked ? null : s.markedUnreadAt,
+    }];
+  });
+}
+
+// A child may become a root while the pointer is still over the dock. In that
+// case the previous frozen membership would either hide it or display it twice.
+export function reconcileBallGroups(
+  displayed: NotableBallSession[], latest: NotableBallSession[], frozen: boolean
+) {
+  if (frozen) {
+    const oldRoots = new Set(displayed.map(s => s.markReadId));
+    const nextRoots = new Set(latest.map(s => s.markReadId));
+    const changed = displayed.some(s => s.children?.length && !nextRoots.has(s.markReadId))
+      || displayed.some(s => s.children?.some(child => nextRoots.has(child.markReadId)))
+      || latest.some(s => s.children?.some(child => oldRoots.has(child.markReadId)));
+    if (changed) return latest;
+  }
+  return reconcileFloatingBallSessions(displayed, latest, frozen);
+}
+
+export function ballRowActions(s: NotableBallSession, parent?: NotableBallSession) {
+  const inline = Boolean(s.inlineParentId);
+  const target = inline && parent ? parent : s;
+  const unread = s.isUnread || (!parent && flattenBallSessions(s.children ?? []).some(c => c.isUnread));
+  return {
+    inline,
+    target,
+    focusId: s.inlineParentId || target.id,
+    canMarkRead: !inline && Boolean(unread),
+    canCloseOut: !inline && !parent && !s.children?.length && s.engine !== "orca" && !s.isLive,
+  };
+}
+
+function ballNeedsAttention(s: NotableBallSession, nowMs: number) {
+  const kind = classifyFloatingBallSession(ballGroupStatus(s, nowMs), nowMs);
+  return kind !== "working" && kind !== "waiting";
+}
+
+export function ballRows(
+  sessions: NotableBallSession[], attentionOnly: boolean, maxItems: number,
+  showAll: boolean, expandedKeys: ReadonlySet<string>, nowMs = Date.now()
+) {
+  const actionable = (s: NotableBallSession) => ballNeedsAttention(s, nowMs);
+  const actionableSessions = sessions.filter(actionable);
+  const effectiveFilterActive = attentionOnly && actionableSessions.length > 0;
+  const pool = effectiveFilterActive ? actionableSessions : sessions;
+  const parents = maxItems && !showAll ? pool.slice(0, maxItems) : pool;
+  const rows: {
+    session: NotableBallSession;
+    parent?: NotableBallSession;
+    childCount: number;
+    open: boolean;
+    alert?: FloatingBallSessionLike;
+  }[] = [];
+  for (const session of parents) {
+    let children = sortFloatingBallSessions(session.children ?? [], nowMs);
+    if (effectiveFilterActive) children = children.filter(actionable);
+    const open = children.length > 0 && expandedKeys.has(session.markReadId);
+    const lead = children.length ? ballGroupStatus(children[0], nowMs) : undefined;
+    const alert = lead && floatingBallSessionRank(lead, nowMs) <= 3 ? lead : undefined;
+    rows.push({ session, childCount: children.length, open, alert });
+    if (open) {
+      for (const child of children) {
+        rows.push({ session: child, parent: session, childCount: 0, open: false });
+      }
+    }
+  }
+  return {
+    rows, parents, actionableSessions, effectiveFilterActive,
+    canToggleExpand: maxItems > 0 && pool.length > maxItems,
+    overflowCount: pool.length - parents.length,
+  };
+}
+
+export function pruneExpandedParents(
+  prev: Set<string>, sessions: NotableBallSession[], dockOpen: boolean,
+  attentionOnly = false, nowMs = Date.now()
+) {
+  if (!prev.size) return prev;
+  const valid = new Set(sessions.filter(s => s.children?.some(child =>
+    !attentionOnly || ballNeedsAttention(child, nowMs)
+  )).map(s => s.markReadId));
+  const next = [...prev].filter(key => dockOpen && valid.has(key));
+  return next.length === prev.size ? prev : new Set(next);
+}
+
+export function ballWindowSize(
+  expanded: boolean, parents: number, children: number, twoLine: boolean, footer: boolean, preview: boolean
+) {
+  if (!expanded || !parents) return { rows: 0, extraHeightPx: 0 };
+  // Native line heights are 46/30 logical px. Children always use compact height.
+  return {
+    rows: parents + Number(footer) + (twoLine ? 0 : children),
+    extraHeightPx: (preview ? 118 : 0) + (twoLine ? children * 30 : 0),
   };
 }

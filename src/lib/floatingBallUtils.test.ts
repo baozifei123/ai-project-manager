@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyBallRead,
+  ballGroupStatus,
+  ballReadSelectors,
+  ballReadTargets,
+  ballRows,
+  ballRowActions,
+  reconcileBallGroups,
+  ballWindowSize,
+  flattenBallSessions,
+  pruneExpandedParents,
+  shouldNotifyBallSession,
+  type NotableBallSession,
   ballTransitionNotice,
   classifyFloatingBallSession,
   collectFloatingBallUrgentKeys,
@@ -566,5 +578,129 @@ describe("floatingBallUtils", () => {
     const nextAfterTtl = new Map<string, string>();
     preserveTransientOfflineStates(prev, nextAfterTtl, "orca:", 10_000, 75_000, 60_000);
     expect(nextAfterTtl.size).toBe(0);
+  });
+});
+
+describe("floating ball child sessions", () => {
+  function session(id: string, fields: Partial<NotableBallSession> = {}): NotableBallSession {
+    return {
+      id, engine: "orca", markReadId: "orca:" + id, name: id, cwd: null,
+      state: "working", isLive: true, isUnread: false, updatedAt: null,
+      orcaWorktreeId: "main", ...fields,
+    };
+  }
+  const unread = { state: "completed", isLive: false, isUnread: true };
+  const urgent = session("urgent", { ...unread, state: "failed" });
+  const running = session("running");
+  const parent = session("parent", { children: [running, urgent] });
+  const open = new Set([parent.markReadId]);
+
+  it("keeps a collapsed alert visible and only expands manually, without changing parent identity", () => {
+    for (const state of ["blocked", "failed", "interrupted", "rate_limited"]) {
+      const child = session("child", { state, isLive: state === "blocked", isUnread: state !== "blocked" });
+      const root = session("parent", { children: [running, child] });
+      const { rows } = ballRows([root], false, 4, false, new Set());
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ childCount: 2, open: false, alert: { state } });
+      expect(ballGroupStatus(root)).toBe(child);
+      expect(root.state).toBe("working");
+      expect(sortFloatingBallSessions([running, root])[0]).toBe(root);
+    }
+  });
+
+  it("counts only roots against maxItems and does not unfold grandchildren", () => {
+    const child = session("child", { children: [urgent] });
+    const root = session("parent", { children: [running, child] });
+    const { rows, parents, overflowCount } = ballRows([root, session("2"), session("3")], false, 2, false, open);
+    expect(parents).toHaveLength(2);
+    expect(overflowCount).toBe(1);
+    expect(rows.map(r => r.session.id)).toEqual(["parent", "child", "running", "2"]);
+    expect(rows[1]).toMatchObject({ childCount: 0, open: false });
+    expect(flattenBallSessions([root])).toContain(urgent);
+    expect(ballGroupStatus(child)).toBe(urgent);
+  });
+
+  it("keeps quiet parents under attention filtering and includes unread / reply children", () => {
+    const root = session("parent", {
+      state: "idle", isLive: false,
+      children: [running, urgent, session("waiting", { state: "waiting" }),
+        session("done", unread), session("question", { ...unread, needsReply: true })],
+    });
+    const filtered = ballRows([running, root], true, 4, false, open);
+    expect(filtered.actionableSessions).toEqual([root]);
+    expect(filtered.rows.map(r => r.session.id)).toEqual(["parent", "urgent", "question", "done"]);
+    expect(filtered.rows[0].childCount).toBe(3);
+    expect(ballRows([running], true, 4, false, open).effectiveFilterActive).toBe(false);
+  });
+
+  it("retains manual folds while the dock stays open and drops empty or removed parents", () => {
+    expect(pruneExpandedParents(open, [parent], true)).toBe(open);
+    expect(pruneExpandedParents(open, [parent], false).size).toBe(0);
+    expect(pruneExpandedParents(open, [], true).size).toBe(0);
+    expect(pruneExpandedParents(open, [session("parent")], true).size).toBe(0);
+    const quietChildren = session("parent", { ...unread, children: [running] });
+    expect(pruneExpandedParents(open, [quietChildren], true, true).size).toBe(0);
+  });
+
+  it("sizes children as compact rows, including preview and footer, until the native clamp", () => {
+    expect(ballWindowSize(true, 4, 2, false, true, false)).toEqual({ rows: 7, extraHeightPx: 0 });
+    expect(ballWindowSize(true, 4, 5, true, true, true)).toEqual({ rows: 5, extraHeightPx: 268 });
+    expect(ballWindowSize(false, 4, 5, true, true, true)).toEqual({ rows: 0, extraHeightPx: 0 });
+  });
+
+  it("marks a child alone without clearing sibling worktree badges, cascades across roots only on request", () => {
+    const cross = session("cross", { ...unread, orcaWorktreeId: "other" });
+    const inline = session("inline", { ...unread, inlineParentId: "parent" });
+    const root = session("parent", { ...unread, children: [running, urgent, cross, inline] });
+    expect(ballReadSelectors([urgent], [root]).size).toBe(0);
+    const single = applyBallRead([root], new Set([urgent.markReadId]));
+    expect(single[0].isUnread).toBe(true);
+    expect(single[0].children?.map(c => c.id)).toEqual(["running", "cross", "inline"]);
+    const targets = ballReadTargets(root);
+    expect(targets.map(t => t.id)).toEqual(["parent", "urgent", "cross", "inline"]);
+    expect(ballReadSelectors(targets, [root])).toEqual(new Set(["id:main", "id:other"]));
+    expect(ballReadSelectors(targets, [root, session("sibling", unread)])).toEqual(new Set(["id:other"]));
+    const cleared = applyBallRead([root], new Set(targets.map(t => t.markReadId)));
+    expect(cleared[0].isUnread).toBe(false);
+    expect(cleared[0].children).toEqual([running]);
+  });
+
+  it("prunes quiet containers and keeps read rate-limit issues until dismissed", () => {
+    const quota = session("quota", { ...unread, state: "rate_limited", isStickyIssue: true });
+    const root = session("p", { state: "idle", isLive: false, children: [quota] });
+    const ids = new Set([quota.markReadId]);
+    const read = applyBallRead([root], ids);
+    expect(read[0].children?.[0]).toMatchObject({ isStickyIssue: true, isUnread: false });
+    expect(applyBallRead(read, ids, true)).toEqual([]);
+  });
+
+  it("routes inline jumps to the parent without exposing standalone actions", () => {
+    for (const engine of ["orca", "t3"] as const) {
+      const root = session("root", { engine });
+      const inline = session("inline", { ...unread, engine, inlineParentId: root.id });
+      const independent = session("independent", { ...unread, engine });
+      expect(ballRowActions(inline, root)).toMatchObject({
+        target: root, focusId: root.id, inline: true, canMarkRead: false, canCloseOut: false,
+      });
+      expect(ballRowActions(independent, root)).toMatchObject({
+        target: independent, focusId: independent.id, inline: false, canMarkRead: true, canCloseOut: false,
+      });
+      expect(ballRowActions({ ...root, children: [inline] }).canMarkRead).toBe(true);
+    }
+  });
+
+  it("does not hide orphaned workers or duplicate newly grouped workers under hover freeze", () => {
+    expect(reconcileBallGroups([parent], [urgent, running], true)).toEqual([urgent, running]);
+    expect(reconcileBallGroups([urgent, running], [parent], true)).toEqual([parent]);
+  });
+
+  it("allows child desktop alerts only for blocking, failure and rate limits", () => {
+    for (const state of ["completed", "interrupted", "waiting", "working", "needs_reply"]) {
+      expect(shouldNotifyBallSession(true, state)).toBe(false);
+      expect(shouldNotifyBallSession(false, state)).toBe(true);
+    }
+    for (const state of ["blocked", "failed", "rate_limited"]) {
+      expect(shouldNotifyBallSession(true, state)).toBe(true);
+    }
   });
 });

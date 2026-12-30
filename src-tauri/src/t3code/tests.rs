@@ -960,6 +960,8 @@ fn make_fb_session(
     updated_at: &str,
 ) -> T3FloatingBallSession {
     T3FloatingBallSession {
+        children: vec![],
+        inline_parent_id: None,
         thread_id: thread_id.to_string(),
         project_id: "proj_1".to_string(),
         project_title: project_title.to_string(),
@@ -1633,4 +1635,99 @@ fn test_parse_t3_thread_start_json() {
     assert_eq!(rep.thread_id, "abc-123");
     assert_eq!(rep.title, "测试任务");
     assert!(rep.link.is_some());
+}
+
+#[test]
+fn floating_ball_grouped_t3_projection_forks_and_orphans() {
+    use super::floating_ball::project_t3_snapshot;
+    let conn = Connection::open_in_memory().unwrap();
+    let (start, done) = seed_t3_subagents(&conn);
+    conn.execute(
+        r#"INSERT INTO orchestration_v2_projection_subagents VALUES
+        ('parent',NULL,'provider_native','waiting',?1,NULL,?1,'{"title":"Inline"}'),
+        ('parent',NULL,'provider_native','completed',?1,?1,?1,'{}'),
+        ('child',NULL,'provider_native','blocked',?1,NULL,?1,'{"role":"Approval"}')"#,
+        [&start],
+    )
+    .unwrap();
+    conn.execute(
+        r#"UPDATE orchestration_v2_projection_threads SET updated_at=?1,
+        payload_json='{"lineage":{"relationshipToParent":"fork","parentThreadId":"parent"}}'
+        WHERE thread_id='second'"#,
+        [&done],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO orchestration_v2_projection_runs VALUES ('f1','second',1,'running',?1,NULL)",
+        [&start],
+    )
+    .unwrap();
+    let snapshot = || project_t3_snapshot(&conn, true, &done, &HashMap::new(), true).unwrap();
+    let snap = snapshot();
+    assert_eq!(
+        (snap.sessions.len(), snap.live_count, snap.blocked_count),
+        (2, 2, 1)
+    );
+    assert!(snap.sessions.iter().any(|s| s.thread_id == "second"));
+    let parent = snap
+        .sessions
+        .iter()
+        .find(|s| s.thread_id == "parent")
+        .unwrap();
+    assert_eq!(parent.children.len(), 2);
+    let child = parent
+        .children
+        .iter()
+        .find(|c| c.thread_id == "child")
+        .unwrap();
+    assert!(child.inline_parent_id.is_none());
+    assert_eq!(child.title, "Review");
+    assert_eq!(child.children[0].state, "blocked");
+    assert!(parent
+        .children
+        .iter()
+        .any(|c| c.inline_parent_id.as_deref() == Some("parent") && c.state == "waiting"));
+    conn.execute(
+        r#"UPDATE orchestration_v2_projection_threads
+        SET payload_json='{"settledAt":"2026-01-01T00:00:00Z"}' WHERE thread_id='parent'"#,
+        [],
+    )
+    .unwrap();
+    let settled = snapshot();
+    assert!(settled.sessions.iter().any(|s| s.thread_id == "child"));
+    assert!(settled.sessions.iter().all(|s| s.thread_id != "parent"));
+    conn.execute("UPDATE orchestration_v2_projection_threads SET archived_at=?1, payload_json='{}' WHERE thread_id='parent'", [&done]).unwrap();
+    assert!(snapshot().sessions.iter().any(|s| s.thread_id == "child"));
+}
+
+#[test]
+fn floating_ball_grouped_t3_unread_and_quota_lifecycle() {
+    use super::floating_ball::project_t3_snapshot;
+    let conn = Connection::open_in_memory().unwrap();
+    let (_, done) = seed_t3_subagents(&conn);
+    let at = Utc::now().to_rfc3339();
+    conn.execute("UPDATE orchestration_v2_projection_subagents SET status='completed', completed_at=?1 WHERE child_thread_id='child'", [&at]).unwrap();
+    let snapshot = |marks: &_| project_t3_snapshot(&conn, true, &done, marks, true).unwrap();
+    let mut marks = HashMap::new();
+    let snap = snapshot(&marks);
+    assert_eq!(snap.sessions.len(), 1);
+    assert_eq!(snap.sessions[0].children[0].state, "completed");
+    conn.execute("UPDATE orchestration_v2_projection_subagents SET completed_at=NULL WHERE child_thread_id='child'", []).unwrap();
+    assert!(
+        snapshot(&marks).sessions.is_empty(),
+        "silent terminal wins over stale running child"
+    );
+    conn.execute("UPDATE orchestration_v2_projection_subagents SET completed_at=?1 WHERE child_thread_id='child'", [&at]).unwrap();
+    assert_eq!((snap.unread_count, snap.live_count), (1, 0));
+    marks.insert("t3:child".into(), at.clone());
+    assert!(snapshot(&marks).sessions.is_empty());
+    conn.execute("UPDATE orchestration_v2_projection_subagents SET status='failed' WHERE child_thread_id='child'", []).unwrap();
+    conn.execute(r#"INSERT INTO orchestration_v2_projection_turn_items VALUES
+        ('child',NULL,'error','failed',?1,'{"failure":{"class":"usage_limit","message":"Quota"}}')"#, [&at]).unwrap();
+    let quota = snapshot(&marks);
+    let child = &quota.sessions[0].children[0];
+    assert_eq!(child.state, "rate_limited");
+    assert!(child.is_sticky_issue && !child.is_unread);
+    marks.insert("t3-dismiss:child".into(), at);
+    assert!(snapshot(&marks).sessions.is_empty());
 }

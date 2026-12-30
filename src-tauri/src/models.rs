@@ -1503,6 +1503,8 @@ pub struct AppSettings {
     /// Whether the floating ball displays Orca sessions when Orca is enabled.
     #[serde(default = "default_true")]
     pub floating_ball_show_orca: bool,
+    #[serde(default = "default_true")]
+    pub floating_ball_group_children: bool,
     /// Enable bidirectional project stage / Orca sidebar visibility sync.
     #[serde(default = "default_true")]
     pub orca_auto_sync_stage: bool,
@@ -1678,6 +1680,7 @@ impl Default for AppSettings {
             orca_default_agent: String::new(),
             orca_default_surface: String::new(),
             floating_ball_show_orca: true,
+            floating_ball_group_children: true,
             orca_auto_sync_stage: true,
             primary_workbench: default_primary_workbench(),
             t3_archive_mode: false,

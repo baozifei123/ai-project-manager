@@ -1082,6 +1082,32 @@ fn cross_worktree_listed_workers_stay_independent_while_folded_and_same_worktree
         sessions,
         ..Default::default()
     };
+    let grouped = super::floating_ball::project_orca_snapshot(
+        ov.clone(),
+        "",
+        &Default::default(),
+        now_ts,
+        true,
+    );
+    assert_eq!(
+        (
+            grouped.sessions.len(),
+            grouped.live_count,
+            grouped.unread_count
+        ),
+        (1, 1, 1)
+    );
+    let root = &grouped.sessions[0];
+    assert_eq!(root.orca_session_id, "parent-main");
+    assert_eq!(root.children.len(), 3);
+    assert!(root
+        .children
+        .iter()
+        .any(|c| c.orca_session_id == "same-wt-child" && c.unread));
+    assert!(root
+        .children
+        .iter()
+        .any(|c| c.state == "working" && c.worktree_id.contains("repo-aipm")));
     let snap = snapshot_from_overview_at(ov, "", &Default::default(), now_ts);
 
     // `c28f785c` (cross-worktree listed worker) and `parent-main` (done + unread) both surface
@@ -1223,4 +1249,76 @@ fn single_read_timeout_does_not_engage_global_backoff_until_consecutive() {
     // Any subsequent success resets backoff cleanly.
     record_cli_success();
     assert!(current_backoff_status().is_none());
+}
+
+#[test]
+fn floating_ball_grouped_orca_keeps_alerts_and_independent_marks() {
+    use super::floating_ball::project_orca_snapshot;
+    use super::types::{OrcaAgentSession, OrcaOverview, OrcaSubagentNode};
+    let worker = OrcaAgentSession {
+        orca_session_id: "child".into(),
+        parent_pane_key: Some("main-pane".into()),
+        folded_child: true,
+        state: "done".into(),
+        unread: true,
+        updated_ts: 150,
+        ..Default::default()
+    };
+    let main = OrcaAgentSession {
+        orca_session_id: "main".into(),
+        pane_key: Some("main-pane".into()),
+        state: "working".into(),
+        updated_ts: 190,
+        children: ["blocked", "failed", "done"]
+            .into_iter()
+            .map(|state| OrcaSubagentNode {
+                id: state.into(),
+                state: state.into(),
+                updated_ts: 160,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let mut ov = OrcaOverview {
+        online: true,
+        sessions: vec![worker, main],
+        ..Default::default()
+    };
+    let snapshot =
+        |ov: &OrcaOverview, marks: &_| project_orca_snapshot(ov.clone(), "", marks, 200, true);
+    let mut marks = std::collections::HashMap::new();
+    let snap = snapshot(&ov, &marks);
+    assert_eq!(
+        (snap.sessions.len(), snap.live_count, snap.blocked_count),
+        (1, 1, 1)
+    );
+    let main = &snap.sessions[0];
+    assert_eq!(main.state, "working");
+    assert_eq!(main.children.len(), 3);
+    assert!(main
+        .children
+        .iter()
+        .any(|s| s.state == "failed" && s.inline_parent_id.as_deref() == Some("main")));
+    let seen = "1970-01-01T00:03:20Z".to_string();
+    marks.insert("orca:child".into(), seen.clone());
+    let read = snapshot(&ov, &marks);
+    assert_eq!(read.sessions[0].children.len(), 2);
+    assert_eq!(read.unread_count, 1);
+    marks.insert("orca:main".into(), seen.clone());
+    marks.insert("orca:inline:main:failed".into(), seen);
+    let cleared = snapshot(&ov, &marks);
+    assert_eq!(cleared.unread_count, 0);
+    assert_eq!(cleared.sessions[0].children[0].state, "blocked");
+    ov.sessions[1].is_archived = true;
+    let orphan = snapshot(&ov, &Default::default());
+    assert_eq!(orphan.sessions[0].orca_session_id, "child");
+    assert!(orphan.sessions[0].unread);
+    assert!(orphan
+        .sessions
+        .iter()
+        .any(|s| s.inline_parent_id.as_deref() == Some("main") && s.state == "blocked"));
+    ov.sessions.pop();
+    ov.sessions[0].state = "working".into();
+    assert_eq!(snapshot(&ov, &marks).working_count, 1);
 }

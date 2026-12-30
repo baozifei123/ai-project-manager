@@ -39,6 +39,8 @@ pub struct OrcaRepoEntry {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct OrcaSubagentNode {
+    #[serde(default)]
+    pub unread: bool,
     pub id: String,
     pub title: String,
     pub state: String, // "working" | "blocked" | "waiting" | "done"
@@ -174,6 +176,10 @@ pub struct OrcaOverview {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct OrcaFloatingBallSession {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Self>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_parent_id: Option<String>,
     pub orca_session_id: String,
     pub kind: String,
     pub sub_agent: String,

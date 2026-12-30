@@ -1,5 +1,6 @@
 mod window_idle;
 mod radar_store;
+mod floating_ball_groups;
 mod desktop_events;
 mod fs_event_hub;
 pub mod actions;
@@ -497,6 +498,16 @@ pub fn current_floating_ball_show_t3(app: &tauri::AppHandle) -> bool {
         .unwrap_or(true)
 }
 
+fn current_floating_ball_group_children(app: &tauri::AppHandle) -> bool {
+    app.try_state::<Database>()
+        .and_then(|db| {
+            db.get_setting("floating_ball_group_children")
+                .ok()
+                .flatten()
+        })
+        .is_none_or(|v| v != "false" && v != "0")
+}
+
 fn current_floating_ball_show_orca(app: &tauri::AppHandle) -> bool {
     app.try_state::<Database>()
         .and_then(|db| db.get_setting("floating_ball_show_orca").ok().flatten())
@@ -780,16 +791,11 @@ fn dock_floating_ball_geometry_on_monitor(
     } else {
         FB_EXPANDED_ROW_H_COMPACT
     };
-    let extra_h = FB_LAST_EXTRA_HEIGHT_PX.load(Ordering::Relaxed).min(180) as f64;
-    let max_fit_rows = (((mon_logical_h * 0.56) - FB_EXPANDED_H - 28.0 - extra_h) / row_h)
-        .floor()
-        .clamp(4.0, 11.0) as u32;
-    let clamped_rows = extra_rows.min(max_fit_rows);
-    let expanded_size = if clamped_rows > 0 {
-        (
-            FB_EXPANDED_LIST_W,
-            FB_EXPANDED_H + 28.0 + (clamped_rows as f64) * row_h + extra_h,
-        )
+    // Compact children in two-line mode and the preview contribute exact logical pixels.
+    let extra_h = FB_LAST_EXTRA_HEIGHT_PX.load(Ordering::Relaxed) as f64;
+    let expanded_size = if extra_rows > 0 {
+        let height = FB_EXPANDED_H + 28.0 + (extra_rows as f64) * row_h + extra_h;
+        (FB_EXPANDED_LIST_W, height.min(mon_logical_h * 0.56))
     } else {
         (FB_EXPANDED_W, FB_EXPANDED_H)
     };
@@ -1181,6 +1187,18 @@ fn ensure_floating_ball_window(app: &tauri::AppHandle) -> Result<tauri::WebviewW
             let next = !current_floating_ball_show_t3(&app_for_menu);
             let _ = set_floating_ball_show_t3_persisted(&app_for_menu, next);
         }
+        "fb-group-children" => {
+            let next = !current_floating_ball_group_children(&app_for_menu);
+            if let Some(db) = app_for_menu.try_state::<Database>() {
+                if db
+                    .set_setting("floating_ball_group_children", &next.to_string())
+                    .is_ok()
+                {
+                    let _ = app_for_menu.emit("floating-ball-group-children-changed", next);
+                    let _ = app_for_menu.emit("settings-changed", ());
+                }
+            }
+        }
         "fb-toggle-orca" => {
             let next = !current_floating_ball_show_orca(&app_for_menu);
             if let Some(db) = app_for_menu.try_state::<Database>() {
@@ -1316,7 +1334,7 @@ pub fn set_floating_ball_expanded_state(
     FB_LAST_EXPANDED.store(expanded, Ordering::Relaxed);
     FB_LAST_EXTRA_ROWS.store(if expanded { clamped_rows } else { 0 }, Ordering::Relaxed);
     FB_LAST_EXTRA_HEIGHT_PX.store(
-        if expanded { extra_height_px.min(180) } else { 0 },
+        if expanded { extra_height_px } else { 0 },
         Ordering::Relaxed,
     );
 
@@ -1601,6 +1619,18 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
+    let group_children = MenuItem::with_id(
+        app,
+        "fb-group-children",
+        if current_floating_ball_group_children(app) {
+            "✓ 按主会话折叠子任务"
+        } else {
+            "按主会话折叠子任务"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let toggle_two_line = MenuItem::with_id(
         app,
         "fb-toggle-two-line",
@@ -1711,6 +1741,7 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
             &toggle_t3,
             &toggle_orca,
             &toggle_two_line,
+            &group_children,
             &sep_theme,
             &theme_obsidian,
             &theme_follow,

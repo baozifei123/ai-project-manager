@@ -28,17 +28,28 @@ import {
   floatingBallEngines,
   floatingBallEngineTag,
   hasNewFloatingBallUrgentAlert,
-  orcaBallStatus,
+  orcaBallSession,
+  t3BallSession,
+  type NotableBallSession,
+  applyBallRead,
+  ballGroupStatus,
+  ballReadTargets,
+  ballRows,
+  ballWindowSize,
+  flattenBallSessions,
+  pruneExpandedParents,
+  shouldNotifyBallSession,
+  ballReadSelectors,
   extractSessionProjectLabel,
   floatingBallRowPresentation,
   floatingBallStatusSublabel,
   formatElapsedCompact,
   formatResetClock,
   preserveTransientOfflineStates,
-  reconcileFloatingBallSessions,
+  reconcileBallGroups,
+  ballRowActions,
   resolveFloatingBallCollapsedTone,
   resolveFloatingBallThemeTarget,
-  resolveOrcaWorktreeReadSelector,
   shouldAutoExpandFloatingBall,
   sortFloatingBallSessions,
 } from "../lib/floatingBallUtils";
@@ -59,45 +70,6 @@ import type {
   FloatingBallThemeMode,
 } from "../types";
 import { BrandGlyph } from "./BrandLogo";
-
-interface NotableBallSession {
-  id: string;
-  sessionId?: string | null;
-  markReadId: string;
-  name: string | null;
-  cwd: string | null;
-  state: string;
-  isLive: boolean;
-  isUnread?: boolean;
-  markedUnreadAt?: string | null;
-  isStickyIssue?: boolean;
-  needsReply?: boolean;
-  updatedAt: string | null;
-  startedAt?: string | null;
-  latestRunId?: string | null;
-  failureClass?: string | null;
-  failureMessage?: string | null;
-  activeSubagentCount?: number;
-  activeSubagentTitle?: string | null;
-  failedSubagentTitle?: string | null;
-  waitingTaskCount?: number;
-  waitingTaskTitle?: string | null;
-  resetAt?: string | null;
-  engine: AiEngine;
-  preview?: string;
-  t3Provider?: string;
-  activeProviderThreadId?: string | null;
-  contextUsedTokens?: number | null;
-  contextMaxTokens?: number | null;
-  orcaSubAgent?: string | null;
-  orcaKind?: string | null;
-  orcaWorktreeId?: string | null;
-  orcaWorktreePath?: string | null;
-  orcaWorkspaceKind?: string | null;
-  orcaBotName?: string | null;
-  orcaTerminalHandle?: string | null;
-  orcaToolName?: string | null;
-}
 
 const DESKTOP_NOTIFY_KEY = "ai-pm-desktop-session-notify-v1";
 
@@ -177,6 +149,7 @@ export function FloatingBallPage() {
   const showT3Ref = useRef(true);
   const showOrcaRef = useRef(true);
   const enabledEnginesRef = useRef<AiEngine[]>([]);
+  const [expandedParentKeys, setExpandedParentKeys] = useState<Set<string>>(() => new Set());
   const [listExpanded, setListExpanded] = useState(false);
   const pollReqIdRef = useRef(0);
   const mountedAtMsRef = useRef<number>(Date.now());
@@ -465,28 +438,7 @@ export function FloatingBallPage() {
           const t3Online = t3Enabled && Boolean(t3Snap?.serverOnline);
           const orcaOnline = orcaEnabled && Boolean(orcaSnap?.online);
           const t3Sessions = t3Online ? (t3Snap?.sessions ?? []) : [];
-          const orcaSessions = (orcaOnline ? (orcaSnap?.sessions ?? []) : []).map(o => ({
-            ...orcaBallStatus(o),
-            id: o.orcaSessionId,
-            markReadId: `orca:${o.orcaSessionId}`,
-            name: o.title || o.projectName || o.repoName,
-            cwd: o.projectPath || o.worktreePath || null,
-            updatedAt: o.updatedTs > 0 ? new Date(o.updatedTs * 1000).toISOString() : null,
-            startedAt: o.startedAt ?? null,
-            activeSubagentCount: o.activeSubagentCount ?? 0,
-            activeSubagentTitle: o.activeSubagentTitle ?? null,
-            failedSubagentTitle: o.failedSubagentTitle ?? null,
-            engine: "orca" as const,
-            preview: o.preview,
-            orcaSubAgent: o.subAgent,
-            orcaKind: o.kind,
-            orcaWorktreeId: o.worktreeId,
-            orcaWorktreePath: o.worktreePath,
-            orcaWorkspaceKind: o.workspaceKind,
-            orcaBotName: o.botName ?? null,
-            orcaTerminalHandle: o.terminalHandle,
-            orcaToolName: o.toolName ?? null,
-          }));
+          const orcaSessions = (orcaOnline ? (orcaSnap?.sessions ?? []) : []).map(orcaBallSession);
           const codexSessions = snapshot.codex
             .map(s => ({
               ...s,
@@ -552,41 +504,14 @@ export function FloatingBallPage() {
                 updatedAt: s.updatedAt,
                 engine: "agy" as const,
               })),
-            ...t3Sessions.map((t) => ({
-              id: t.threadId,
-              markReadId: `t3:${t.threadId}`,
-              name: t.title || t.projectTitle,
-              cwd: t.workspaceRoot || null,
-              state: t.state,
-              isLive: t.isLive,
-              isUnread: t.isUnread,
-              markedUnreadAt: t.markedUnreadAt ?? null,
-              isStickyIssue: Boolean(t.isStickyIssue),
-              needsReply: Boolean(t.needsReply),
-              updatedAt: t.updatedAt,
-              startedAt: t.startedAt ?? null,
-              latestRunId: t.latestRunId ?? null,
-              failureClass: t.failureClass ?? null,
-              failureMessage: t.failureMessage ?? null,
-              activeSubagentCount: t.activeSubagentCount,
-              activeSubagentTitle: t.activeSubagentTitle,
-              failedSubagentTitle: t.failedSubagentTitle,
-              waitingTaskCount: t.waitingTaskCount,
-              waitingTaskTitle: t.waitingTaskTitle,
-              resetAt: t.resetAt ?? null,
-              engine: "t3" as const,
-              t3Provider: t.provider,
-              activeProviderThreadId: t.activeProviderThreadId ?? null,
-              contextUsedTokens: t.contextUsedTokens ?? null,
-              contextMaxTokens: t.contextMaxTokens ?? null,
-            })),
-            ...orcaSessions.filter(o => o.isLive || o.isUnread || o.isStickyIssue),
+            ...t3Sessions.map(t3BallSession),
+            ...orcaSessions.filter(o => o.isLive || o.isUnread || o.isStickyIssue || o.children?.length),
             ...codexSessions,
           ];
           const nextSorted = sortFloatingBallSessions(mergedNotable);
           setNotableSessions(nextSorted);
           setDisplayedSessions((prev) =>
-            reconcileFloatingBallSessions(prev, nextSorted, hoverFreezeRef.current)
+            reconcileBallGroups(prev, nextSorted, hoverFreezeRef.current)
           );
 
           // Detect transitions into live `blocked` or `working -> done/idle` for gentle pulse & Windows toast
@@ -652,13 +577,21 @@ export function FloatingBallPage() {
             }
           }
 
-          for (const s of [...orcaSessions, ...codexSessions]) {
+          const orcaRoots = new Set(orcaSessions.map(s => s.id));
+          for (const s of [...flattenBallSessions(orcaSessions), ...codexSessions]) {
             if (s.engine === "orca" && !orcaSnap?.online) continue;
             const key = s.markReadId;
             nextMap.set(key, s.state);
             if (!initializedPollRef.current) continue;
             const needsReply = "needsReply" in s ? Boolean(s.needsReply) : false;
-            const notice = ballTransitionNotice(s.engine, prevMap.get(key), s.state, needsReply);
+            const grouped = s.engine === "orca" && !orcaRoots.has(s.id);
+            if (!shouldNotifyBallSession(grouped, s.state)) continue;
+            const prev = prevMap.get(key);
+            const notice = grouped && s.state === "failed" && prev !== "failed"
+              ? "Orca 子任务执行出错"
+              : s.engine === "orca" && s.state === "rate_limited" && prev !== s.state
+              ? "Orca 额度受限"
+              : ballTransitionNotice(s.engine === "orca" ? "orca" : "codex", prev, s.state, needsReply);
             if (!notice) continue;
             if (s.state === "completed" || s.state === "interrupted" || s.state === "failed") {
               anyJustDone = true;
@@ -667,6 +600,8 @@ export function FloatingBallPage() {
               const detail =
                 s.state === "blocked"
                   ? "正在等待审批或输入"
+                  : s.state === "rate_limited"
+                  ? "额度受限，请切回 Orca 查看"
                   : s.state === "failed"
                   ? "执行失败，请切回 Orca 查看"
                   : s.state === "interrupted"
@@ -678,11 +613,13 @@ export function FloatingBallPage() {
             }
           }
 
-          for (const t of t3Sessions) {
+          const t3Roots = new Set(t3Sessions.map(t => t.threadId));
+          for (const t of flattenBallSessions(t3Sessions)) {
             const key = `t3:${t.threadId}`;
             const eff = t.isLive && t.state === "blocked" ? "live_blocked" : t.state;
             nextMap.set(key, eff);
             if (!initializedPollRef.current) continue;
+            if (!shouldNotifyBallSession(!t3Roots.has(t.threadId), t.state)) continue;
             const prev = prevMap.get(key);
             const title = t.title || t.projectTitle;
             const subject = t.failedSubagentTitle
@@ -872,7 +809,7 @@ export function FloatingBallPage() {
   }, []);
 
   // Lightweight 30s ticker for live running elapsed time + `resetAt` quota recovery flip
-  const needsClockTick = notableSessions.some(
+  const needsClockTick = flattenBallSessions(notableSessions).some(
     (s) =>
       (s.isLive && Boolean(s.startedAt)) ||
       (s.state === "rate_limited" && Boolean(s.resetAt))
@@ -886,7 +823,7 @@ export function FloatingBallPage() {
   // One-time desktop notification when a rate-limited session crosses its `resetAt` recovery time
   useEffect(() => {
     if (!isDesktopNotifyEnabled()) return;
-    for (const s of notableSessions) {
+    for (const s of flattenBallSessions(notableSessions)) {
       if (s.state !== "rate_limited" || !s.resetAt) continue;
       const resetMs = Date.parse(s.resetAt);
       if (!Number.isFinite(resetMs) || resetMs > clockNowMs) continue;
@@ -906,88 +843,44 @@ export function FloatingBallPage() {
     }
   }, [notableSessions, clockNowMs]);
 
-  const markSessionsReadOptimistic = (ids: string[], keepRowInPlace = false) => {
-    if (ids.length === 0) return;
+  const markSessionsReadOptimistic = (
+    target: NotableBallSession, cascade = false, keepRowInPlace = false
+  ) => {
     pollReqIdRef.current += 1;
-    const idSet = new Set(ids.map((x) => x.toLowerCase()));
-    const applyRead = (list: NotableBallSession[], filterDone: boolean) => {
-      const updated = list.map((s) =>
-        idSet.has(s.markReadId.toLowerCase())
-          ? { ...s, isUnread: false, markedUnreadAt: null }
-          : s
-      );
-      if (!filterDone) return updated;
-      return updated.filter(
-        (s) =>
-          Boolean(s.isUnread) ||
-          Boolean(s.isStickyIssue) ||
-          (s.isLive &&
-            (s.state === "working" ||
-              s.state === "waiting" ||
-              s.state === "blocked"))
-      );
-    };
-    setNotableSessions((prev) => applyRead(prev, true));
-    setDisplayedSessions((prev) =>
-      applyRead(prev, !(keepRowInPlace && hoverFreezeRef.current))
-    );
-    api.markAgentSessionsRead(ids).catch(() => {});
-  };
-
-  const syncOrcaWorktreeReadAsync = (target: NotableBallSession) => {
-    const sel = resolveOrcaWorktreeReadSelector(target, notableSessions);
-    if (sel) {
-      api.markOrcaWorktreeRead(sel).catch(() => {});
+    const targets = cascade ? ballReadTargets(target) : [target];
+    const ids = new Set(targets.map(s => s.markReadId.toLowerCase()));
+    setNotableSessions(prev => applyBallRead(prev, ids));
+    setDisplayedSessions(prev => applyBallRead(prev, ids, false, keepRowInPlace && hoverFreezeRef.current));
+    api.markAgentSessionsRead([...ids]).catch(() => refreshBall.current?.());
+    for (const selector of ballReadSelectors(targets, notableSessions)) {
+      api.markOrcaWorktreeRead(selector).catch(() => {});
     }
   };
 
   const clearAllRemindersOptimistic = () => {
     pollReqIdRef.current += 1;
-    const stickyDismissIds = new Set<string>();
-    const orcaReadSelectors = new Set<string>();
-    for (const s of [...notableSessions, ...displayedSessions]) {
-      if (s.isStickyIssue) {
-        stickyDismissIds.add(`${s.engine}-dismiss:${s.id}`);
-      }
-      if (s.engine === "orca" && s.isUnread) {
-        const sel = resolveOrcaWorktreeReadSelector(s, []);
-        if (sel) orcaReadSelectors.add(sel);
-      }
-    }
-    const keepLiveOnly = (list: NotableBallSession[]) =>
-      list
-        .map((s) => ({ ...s, isUnread: false, markedUnreadAt: null, isStickyIssue: false }))
-        .filter(
-          (s) =>
-            s.isLive &&
-            (s.state === "working" ||
-              s.state === "waiting" ||
-              s.state === "blocked")
-        );
-    setNotableSessions(keepLiveOnly);
-    setDisplayedSessions(keepLiveOnly);
+    const all = flattenBallSessions([...notableSessions, ...displayedSessions]);
+    const ids = new Set(all.map(s => s.markReadId.toLowerCase()));
+    const sticky = new Set(all.filter(s => s.isStickyIssue).map(s => `${s.engine}-dismiss:${s.id}`));
+    setNotableSessions(prev => applyBallRead(prev, ids, true));
+    setDisplayedSessions(prev => applyBallRead(prev, ids, true));
     const ops: Promise<unknown>[] = [api.markAllAgentSessionsRead()];
-    if (stickyDismissIds.size > 0) {
-      ops.push(api.markAgentSessionsRead([...stickyDismissIds]));
+    if (sticky.size) ops.push(api.markAgentSessionsRead([...sticky]));
+    for (const selector of ballReadSelectors(all.filter(s => s.isUnread), [])) {
+      ops.push(api.markOrcaWorktreeRead(selector));
     }
-    for (const sel of orcaReadSelectors) {
-      ops.push(api.markOrcaWorktreeRead(sel).catch(() => false));
-    }
-    void Promise.all(ops).catch(() => {});
+    void Promise.all(ops).catch(() => refreshBall.current?.());
   };
 
   const dismissStickyIssueOptimistic = (s: NotableBallSession) => {
     pollReqIdRef.current += 1;
-    const without = (list: NotableBallSession[]) =>
-      list.filter((item) => !(item.engine === s.engine && item.id === s.id));
-    setNotableSessions(without);
-    setDisplayedSessions(without);
-    api
-      .markAgentSessionsRead([`${s.engine}-dismiss:${s.id}`, s.markReadId])
-      .catch(() => {});
+    const ids = new Set([s.markReadId.toLowerCase()]);
+    setNotableSessions(prev => applyBallRead(prev, ids, true));
+    setDisplayedSessions(prev => applyBallRead(prev, ids, true));
+    api.markAgentSessionsRead([`${s.engine}-dismiss:${s.id}`, s.markReadId]).catch(() => {});
   };
 
-  const sortedNotable = sortFloatingBallSessions(notableSessions, clockNowMs);
+  const topLevelStatuses = notableSessions.map(s => ballGroupStatus(s, clockNowMs));
   // Flush queued re-ordering / additions / removals once the pointer leaves and preview closes.
   useEffect(() => {
     if (!hoverFreezeActive) {
@@ -996,49 +889,33 @@ export function FloatingBallPage() {
   }, [hoverFreezeActive, notableSessions, clockNowMs]);
 
   const distinctEngineCount = countFloatingBallEngines(displayedSessions);
-  const blockedCount = sortedNotable.filter(
+  const blockedCount = topLevelStatuses.filter(
     (a) => a.isLive && a.state === "blocked"
   ).length;
-  const rateLimitReadyCount = sortedNotable.filter(
+  const rateLimitReadyCount = topLevelStatuses.filter(
     (a) => classifyFloatingBallSession(a, clockNowMs) === "rate_limit_ready"
   ).length;
-  const rateLimitedCount = sortedNotable.filter(
+  const rateLimitedCount = topLevelStatuses.filter(
     (a) => classifyFloatingBallSession(a, clockNowMs) === "rate_limited"
   ).length;
-  const errorCount = sortedNotable.filter((a) => {
+  const errorCount = topLevelStatuses.filter((a) => {
     const k = classifyFloatingBallSession(a, clockNowMs);
     return k === "failed" || k === "interrupted";
   }).length;
-  const needsReplyCount = sortedNotable.filter(
+  const needsReplyCount = topLevelStatuses.filter(
     (a) => classifyFloatingBallSession(a, clockNowMs) === "needs_reply"
   ).length;
-  const waitingCount = sortedNotable.filter(
+  const waitingCount = topLevelStatuses.filter(
     (a) => classifyFloatingBallSession(a, clockNowMs) === "waiting"
   ).length;
-  const unreadDoneCount = sortedNotable.filter((a) => Boolean(a.isUnread)).length;
-  const displayedClearableCount = displayedSessions.filter(
-    (s) =>
-      !(
-        s.isLive &&
-        (s.state === "working" || s.state === "waiting" || s.state === "blocked")
-      )
-  ).length;
-  const hasDisplayedStickyReminder = displayedSessions.some((s) => Boolean(s.isStickyIssue));
-  const actionableSessions = displayedSessions.filter((a) => {
-    const k = classifyFloatingBallSession(a, clockNowMs);
-    return k !== "working" && k !== "waiting";
-  });
-  const effectiveFilterActive =
-    attentionFilterOnly && actionableSessions.length > 0;
-  const displayedPool = effectiveFilterActive
-    ? actionableSessions
-    : displayedSessions;
-  const canToggleExpand = maxItems > 0 && displayedPool.length > maxItems;
-  const visibleSessions =
-    maxItems === 0 || listExpanded
-      ? displayedPool
-      : displayedPool.slice(0, maxItems);
-  const overflowCount = Math.max(0, displayedPool.length - visibleSessions.length);
+  const unreadDoneCount = topLevelStatuses.filter((a) => Boolean(a.isUnread)).length;
+  const displayedAll = flattenBallSessions(displayedSessions);
+  const displayedClearableCount = displayedAll.filter(s => s.isUnread || s.isStickyIssue).length;
+  const hasDisplayedStickyReminder = displayedAll.some(s => s.isStickyIssue);
+  const {
+    rows: visibleRows, parents: visibleSessions, actionableSessions, effectiveFilterActive,
+    canToggleExpand, overflowCount,
+  } = ballRows(displayedSessions, attentionFilterOnly, maxItems, listExpanded, expandedParentKeys, clockNowMs);
 
   // Auto-reset attention filter when actionable items clear out
   useEffect(() => {
@@ -1049,7 +926,7 @@ export function FloatingBallPage() {
 
   // Auto-unsnooze ONLY when a genuinely new urgent alert arrives or escalates;
   // decreasing counts or resolved items never pop a manually snoozed dock back open.
-  const urgentKeys = collectFloatingBallUrgentKeys(sortedNotable, clockNowMs);
+  const urgentKeys = collectFloatingBallUrgentKeys(flattenBallSessions(notableSessions), clockNowMs);
   const urgentKeysSig = [...urgentKeys].sort().join("|");
   useEffect(() => {
     const nextSet = new Set(urgentKeysSig ? urgentKeysSig.split("|") : []);
@@ -1065,14 +942,14 @@ export function FloatingBallPage() {
   // Clear inline preview if that session disappeared or dock collapsed
   useEffect(() => {
     if (!inlinePreviewKey) return;
-    const stillExists = visibleSessions.some(
-      (s) => `${s.engine}:${s.id}` === inlinePreviewKey
+    const stillExists = visibleRows.some(
+      ({ session: s }) => `${s.engine}:${s.id}` === inlinePreviewKey
     );
     if (!stillExists) {
       setInlinePreviewKey(null);
       setInlinePreviewData(null);
     }
-  }, [inlinePreviewKey, visibleSessions]);
+  }, [inlinePreviewKey, visibleRows]);
 
   // Auto-reset inline expansion when count drops back within default limit,
   // or when leaving hover in "hover" display mode.
@@ -1090,16 +967,21 @@ export function FloatingBallPage() {
   const expanded =
     shouldStayExpanded || hovered || dragging || inlinePreviewKey !== null;
 
+  useEffect(() => {
+    setExpandedParentKeys(prev => pruneExpandedParents(
+      prev, notableSessions, expanded && !snoozedCollapsed, effectiveFilterActive, clockNowMs
+    ));
+  }, [expanded, snoozedCollapsed, notableSessions, effectiveFilterActive, clockNowMs]);
+
   const hasFooterBar = canToggleExpand || displayedClearableCount >= 2;
 
   // Keep native floating window size synchronized with expanded state, row density & inline preview
   useEffect(() => {
     if (dragging) return;
-    const rows =
-      expanded && visibleSessions.length > 0
-        ? Math.min(visibleSessions.length, 10) + (hasFooterBar ? 1 : 0)
-        : 0;
-    const extraHeightPx = expanded && inlinePreviewKey ? 118 : 0;
+    const { rows, extraHeightPx } = ballWindowSize(
+      expanded, visibleSessions.length, visibleRows.length - visibleSessions.length,
+      twoLineMode, hasFooterBar, Boolean(inlinePreviewKey)
+    );
     api
       .setFloatingBallExpanded(expanded, rows, extraHeightPx)
       .then((e) => setEdge(toDockEdge(e)))
@@ -1107,6 +989,7 @@ export function FloatingBallPage() {
   }, [
     expanded,
     visibleSessions.length,
+    visibleRows.length,
     hasFooterBar,
     dragging,
     twoLineMode,
@@ -1162,10 +1045,10 @@ export function FloatingBallPage() {
   // Reading a completed row removes it from the list. Keep it mounted until the preview closes.
   const closeInlinePreview = () => {
     const current =
-      notableSessions.find(s => `${s.engine}:${s.id}` === inlinePreviewKey) ??
-      displayedSessions.find(s => `${s.engine}:${s.id}` === inlinePreviewKey);
+      flattenBallSessions(notableSessions).find(s => `${s.engine}:${s.id}` === inlinePreviewKey) ??
+      displayedAll.find(s => `${s.engine}:${s.id}` === inlinePreviewKey);
     if (current?.isUnread && !inlinePreviewData?.error && !inlinePreviewData?.loading) {
-      markSessionsReadOptimistic([current.markReadId]);
+      markSessionsReadOptimistic(current);
     }
     setInlinePreviewKey(null);
     setInlinePreviewData(null);
@@ -1552,7 +1435,7 @@ export function FloatingBallPage() {
                 <BrandGlyph className="h-[17px] w-[17px]" />
               </button>
 
-              {sortedNotable.length > 0 ? (
+              {topLevelStatuses.length > 0 ? (
                 <button
                   type="button"
                   data-testid="floating-ball-filter-pill"
@@ -1609,7 +1492,7 @@ export function FloatingBallPage() {
                       {waitingCount} 等待中
                     </span>
                   ) : (
-                    <span>{sortedNotable.length} 活跃</span>
+                    <span>{topLevelStatuses.length} 活跃</span>
                   )}
                 </button>
               ) : (
@@ -1662,10 +1545,14 @@ export function FloatingBallPage() {
           {visibleSessions.length > 0 && (
             <div className="mt-1.5 flex min-h-0 flex-1 flex-col border-t border-[var(--fb-divider)] pt-1.5">
               <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto [scrollbar-width:thin]">
-                {visibleSessions.map((s) => {
+                {visibleRows.map(({ session: s, parent, childCount, open, alert }) => {
+                  const showTwoLines = twoLineMode && !parent && !s.inlineParentId;
+                  const { inline, target, focusId, canMarkRead, canCloseOut } = ballRowActions(s, parent);
+                  const status = open && s.state !== "idle" ? s : ballGroupStatus(s, clockNowMs);
+                  const urgent = !open && alert;
                   const isUnread = Boolean(s.isUnread);
                   const isSticky = Boolean(s.isStickyIssue);
-                  const rowUi = floatingBallRowPresentation(s, clockNowMs);
+                  const rowUi = floatingBallRowPresentation(status, clockNowMs);
                   const elapsed =
                     s.isLive && (s.state === "working" || s.state === "waiting")
                       ? formatElapsedCompact(s.startedAt, clockNowMs)
@@ -1674,8 +1561,11 @@ export function FloatingBallPage() {
                     s.state === "rate_limited"
                       ? formatResetClock(s.resetAt, clockNowMs)
                       : null;
-                  const rowTooltip =
-                    s.engine === "orca"
+                  const rowTooltip = inline
+                    ? "内联子代理 · 点击切到主会话"
+                    : status !== s && !parent
+                    ? "子任务有更新 · 点击切到主会话，点左侧箭头查看子任务"
+                    : s.engine === "orca"
                       ? rowUi.kind === "blocked"
                         ? "等待确认或输入 · 点击切回 Orca 会话窗口"
                         : rowUi.kind === "failed"
@@ -1718,8 +1608,8 @@ export function FloatingBallPage() {
                     s.engine === "orca" && s.orcaBotName
                       ? `Bot · ${s.orcaBotName}`
                       : extractSessionProjectLabel(s.cwd);
-                  const sublabel = floatingBallStatusSublabel(s, clockNowMs);
-                  const compactStatus = floatingBallCompactStatusTag(s, clockNowMs);
+                  const sublabel = floatingBallStatusSublabel(status, clockNowMs);
+                  const compactStatus = floatingBallCompactStatusTag(status, clockNowMs);
                   const engineLabel = floatingBallEngineLabel(s.engine, s.orcaSubAgent ?? s.t3Provider);
                   const ctxAlert =
                     s.engine === "t3" &&
@@ -1769,19 +1659,16 @@ export function FloatingBallPage() {
                     if (s.engine === "orca") {
                       if (focusingKeyRef.current === rowKey) return;
                       focusingKeyRef.current = rowKey;
-                      if (isUnread) {
-                        markSessionsReadOptimistic([s.markReadId], true);
-                        syncOrcaWorktreeReadAsync(s);
-                      }
+                      if (isUnread && !inline) markSessionsReadOptimistic(s, false, true);
                       api.focusOrcaSession({
-                        orcaSessionId: s.id,
-                        kind: s.orcaKind ?? "chat",
-                        worktreeId: s.orcaWorktreeId ?? null,
-                        worktreePath: s.orcaWorktreePath || s.cwd,
-                        workspaceKind: s.orcaWorkspaceKind ?? null,
-                        botName: s.orcaBotName ?? null,
-                        terminalHandle: s.orcaTerminalHandle ?? null,
-                        sessionTitle: s.name || null,
+                        orcaSessionId: focusId,
+                        kind: target.orcaKind ?? "chat",
+                        worktreeId: target.orcaWorktreeId ?? null,
+                        worktreePath: target.orcaWorktreePath || target.cwd,
+                        workspaceKind: target.orcaWorkspaceKind ?? null,
+                        botName: target.orcaBotName ?? null,
+                        terminalHandle: target.orcaTerminalHandle ?? null,
+                        sessionTitle: target.name || null,
                       }).catch(() => {}).finally(() => {
                         if (focusingKeyRef.current === rowKey) {
                           focusingKeyRef.current = null;
@@ -1789,9 +1676,9 @@ export function FloatingBallPage() {
                       });
                       return;
                     }
-                    if (isUnread) markSessionsReadOptimistic([s.markReadId], true);
+                    if (isUnread && !inline) markSessionsReadOptimistic(s, false, true);
                     if (s.engine === "t3") {
-                      api.focusT3AppWindow(null, s.cwd, s.id).catch(() => {});
+                      api.focusT3AppWindow(null, target.cwd || parent?.cwd || null, focusId).catch(() => {});
                     } else if (s.engine === "agy") {
                       api.openAgyResumeTerminal(s.cwd ?? "", s.id).catch(() => {});
                     } else if (s.engine === "codex") {
@@ -1806,25 +1693,43 @@ export function FloatingBallPage() {
                   return (
                     <div
                       key={rowKey}
-                      className={`overflow-hidden rounded-lg transition-colors duration-150 ${
+                      data-child={parent ? "true" : undefined}
+                      className={`overflow-hidden transition-colors duration-150 ${parent ? "ml-3 border-l border-[var(--fb-divider)] pl-1 rounded-r-lg" : "rounded-lg"} ${urgent ? "bg-amber-500/10" : ""} ${
                         isPreviewOpen
                           ? "bg-[var(--fb-row-hover)]"
-                          : "bg-transparent hover:bg-[var(--fb-row-hover)]"
+                          : "hover:bg-[var(--fb-row-hover)]"
                       }`}
                     >
                       <div className="group relative flex w-full items-center">
+                        {childCount > 0 && (
+                          <button
+                            type="button"
+                            data-testid={`floating-ball-fold-${s.id}`}
+                            title={`${open ? "收起" : "展开"} ${childCount} 个子任务${alert ? " · 子任务需处理" : ""}`}
+                            aria-expanded={open}
+                            onClick={() => setExpandedParentKeys(prev => {
+                              const next = new Set(prev);
+                              if (open) next.delete(s.markReadId);
+                              else next.add(s.markReadId);
+                              return next;
+                            })}
+                            className={`ml-0.5 flex h-5 shrink-0 items-center rounded px-1 text-[10px] tabular-nums hover:bg-[var(--fb-row-hover)] ${urgent ? "bg-amber-500/20 text-amber-600 dark:text-amber-300" : "text-[var(--fb-text-muted)]"}`}
+                          >
+                            {open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                            {childCount}{urgent ? "!" : ""}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={openSessionDirect}
-                          onContextMenu={isUnread ? e => {
+                          onContextMenu={canMarkRead ? e => {
                             e.preventDefault();
                             e.stopPropagation();
-                            markSessionsReadOptimistic([s.markReadId]);
-                            if (s.engine === "orca") syncOrcaWorktreeReadAsync(s);
+                            markSessionsReadOptimistic(s, !parent);
                           } : undefined}
                           title={fullTooltip}
                           className={`flex w-full min-w-0 cursor-pointer flex-col px-2 text-left focus:outline-none ${
-                            twoLineMode ? "py-1.5" : "py-[5px]"
+                            showTwoLines ? "py-1.5" : "py-[5px]"
                           }`}
                         >
                           {/* Line 1: Crisp 6px status dot + delicate 400-weight unobstructed title */}
@@ -1832,7 +1737,7 @@ export function FloatingBallPage() {
                             <span
                               className={`h-[6px] w-[6px] shrink-0 rounded-full ${rowUi.dotClass}`}
                             />
-                            {!twoLineMode && distinctEngineCount >= 2 && (
+                            {!parent && !showTwoLines && distinctEngineCount >= 2 && (
                               <span className="-mx-0.5 shrink-0 font-mono text-[9px] leading-none text-[var(--fb-text-muted)]">
                                 {floatingBallEngineTag[s.engine]}
                               </span>
@@ -1841,7 +1746,7 @@ export function FloatingBallPage() {
                               {s.name || s.id}
                             </span>
                             {/* Compact 1-line: minimal right-aligned status tag (fades under hover actions) */}
-                            {!twoLineMode && ctxAlert?.showPill && (
+                            {!parent && !showTwoLines && ctxAlert?.showPill && (
                               <span
                                 data-testid={`floating-ball-ctx-${s.id}`}
                                 className={`shrink-0 rounded px-1 py-0 font-mono text-[9px] transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0 ${
@@ -1853,18 +1758,19 @@ export function FloatingBallPage() {
                                 {ctxAlert.sz}
                               </span>
                             )}
-                            {!twoLineMode && (
+                            {!showTwoLines && (
                               <span
                                 data-testid={`floating-ball-status-${s.id}`}
-                                className={`shrink-0 text-[9.5px] leading-none font-normal transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0 ${compactStatus.toneClass}`}
+                                className={`shrink-0 text-[9.5px] leading-none font-normal transition-opacity duration-150 ${inline ? "" : "group-hover:opacity-0 group-focus-within:opacity-0"} ${compactStatus.toneClass}`}
                               >
+                                {parent && s.children?.length ? `子代理×${s.children.length} · ` : ""}
                                 {compactStatus.label}
                               </span>
                             )}
                           </div>
 
                           {/* Optional Line 2 (Right-click: 双行显示项目名) */}
-                          {twoLineMode && (
+                          {showTwoLines && (
                             <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2 pl-3.5 text-[10px] leading-tight font-normal">
                               <span className="flex min-w-0 items-center gap-1 truncate">
                                 <span className="shrink-0 font-mono text-[var(--fb-text-muted)]">{engineLabel}</span>
@@ -1903,8 +1809,8 @@ export function FloatingBallPage() {
                         </button>
 
                         {/* Hover-Only Action Overlay (blends seamlessly into smoked glass) */}
-                        <div className="pointer-events-none absolute inset-y-0.5 right-0.5 flex items-center gap-0.5 rounded-md bg-[var(--fb-overlay-bg)] pr-0.5 pl-1.5 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
-                          {s.engine !== "orca" && !["working", "waiting", "running", "in_progress"].includes(s.state) && !(s.isLive && s.state === "blocked") && (
+                        {!inline && <div className="pointer-events-none absolute inset-y-0.5 right-0.5 flex items-center gap-0.5 rounded-md bg-[var(--fb-overlay-bg)] pr-0.5 pl-1.5 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+                          {canCloseOut && !["working", "waiting", "running", "in_progress"].includes(s.state) && (
                             <button type="button" disabled={archiving}
                               className="rounded px-1 text-[10px] text-[var(--fb-text-muted)] hover:text-[var(--accent)] disabled:opacity-50"
                               onClick={(e) => { e.stopPropagation(); void archiveSession(s); }}>
@@ -1932,14 +1838,14 @@ export function FloatingBallPage() {
                           >
                             <Eye className="h-3 w-3" />
                           </button>
-                          {s.engine !== "orca" && !(s.isLive && (s.state === "working" || s.state === "waiting" || s.state === "blocked")) && (
+                          {canCloseOut && (
                             <button
                               type="button"
                               data-testid={`floating-ball-closeout-${s.id}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 if (isUnread) {
-                                  markSessionsReadOptimistic([s.markReadId]);
+                                  markSessionsReadOptimistic(s);
                                 }
                                 const payload = {
                                   engine: s.engine,
@@ -1964,8 +1870,7 @@ export function FloatingBallPage() {
                             </button>
                           )}
                           {isSticky &&
-                            (rowUi.kind === "rate_limited" ||
-                              rowUi.kind === "rate_limit_ready") ? (
+                            s.state === "rate_limited" ? (
                             <button
                               type="button"
                               data-testid={`floating-ball-dismiss-${s.id}`}
@@ -1979,23 +1884,23 @@ export function FloatingBallPage() {
                             >
                               <X className="h-3 w-3" />
                             </button>
-                          ) : isUnread ? (
+                          ) : null}
+                          {canMarkRead && (!isSticky || parent || childCount > 0) ? (
                             <button
                               type="button"
                               data-testid={`floating-ball-mark-read-${s.id}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                markSessionsReadOptimistic([s.markReadId]);
-                                if (s.engine === "orca") syncOrcaWorktreeReadAsync(s);
+                                markSessionsReadOptimistic(s, !parent);
                               }}
-                              title="标记已读（清除红点）"
+                              title={childCount ? "主会话和全部未读子任务标记已读" : "标记已读（清除红点）"}
                               aria-label="标记已读"
                               className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--fb-text-muted)] transition hover:text-emerald-500 dark:hover:text-emerald-300 focus:outline-none"
                             >
                               <Check className="h-3 w-3" />
                             </button>
                           ) : null}
-                        </div>
+                        </div>}
                       </div>
 
                       {/* In-Place Accordion Micro-Preview */}

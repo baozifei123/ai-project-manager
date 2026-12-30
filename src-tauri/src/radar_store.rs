@@ -183,6 +183,7 @@ fn should_reload_orca(
                 | "unread-watermarks-changed"
                 | "settings-changed"
                 | "archive-changed"
+                | "floating-ball-group-children-changed"
                 | "floating-ball-show-orca-changed"
         )
     }) {
@@ -225,6 +226,7 @@ fn project(
             (!home.is_empty()).then_some(home),
             &baseline,
             &marks,
+            settings.floating_ball_group_children,
         ) {
             ownership.native.extend(
                 std::mem::take(&mut snap.hosted_native_ids)
@@ -233,6 +235,12 @@ fn project(
             );
             for s in &mut snap.sessions {
                 s.hosted_native_ids.clear();
+                for child in &mut s.children {
+                    child.hosted_native_ids.clear();
+                    for descendant in &mut child.children {
+                        descendant.hosted_native_ids.clear();
+                    }
+                }
             }
             out.t3 = Some(snap);
         }
@@ -249,6 +257,7 @@ fn project(
                 db,
                 (!cli.is_empty()).then_some(cli),
                 &db.list_projects()?,
+                settings.floating_ball_group_children,
             ));
             inputs.last_orca_fetch = Some(Instant::now());
         }
@@ -423,6 +432,7 @@ pub(crate) fn start(app: tauri::AppHandle) {
         "unread-watermarks-changed",
         "settings-changed",
         "floating-ball-show-t3-changed",
+        "floating-ball-group-children-changed",
         "floating-ball-show-orca-changed",
         "archive-changed",
         "telemetry-dirty",
@@ -592,4 +602,26 @@ fn ownership_and_monotonic_revision() {
         s.publish(serde_json::json!({"t3":state}));
     }
     assert_eq!(s.revision, 2);
+}
+
+#[test]
+fn floating_ball_group_children_defaults_on_and_round_trips() {
+    let db = Database::open_in_memory().unwrap();
+    let mut settings = db.get_settings().unwrap();
+    assert!(settings.floating_ball_group_children);
+    settings.floating_ball_group_children = false;
+    db.save_settings(&settings).unwrap();
+    assert!(!db.get_settings().unwrap().floating_ball_group_children);
+    let mut old = serde_json::to_value(settings).unwrap();
+    old.as_object_mut()
+        .unwrap()
+        .remove("floatingBallGroupChildren");
+    let restored: crate::models::AppSettings = serde_json::from_value(old).unwrap();
+    assert!(restored.floating_ball_group_children);
+    assert!(should_reload_orca(
+        &HashSet::from(["floating-ball-group-children-changed"]),
+        true,
+        true,
+        None
+    ));
 }
