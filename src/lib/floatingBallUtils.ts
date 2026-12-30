@@ -108,6 +108,29 @@ export function nativeCodexSessions(
   }));
 }
 
+export const ORCA_TRANSIENT_OFFLINE_STATE_TTL_MS = 60_000;
+
+/**
+ * Preserves prior state-machine entries (e.g. `orca:*`) across a brief transient offline blip
+ * so a session finishing while CLI connectivity momentarily drops still emits its completion
+ * or failure notification once connectivity resumes.
+ */
+export function preserveTransientOfflineStates(
+  prevMap: ReadonlyMap<string, string>,
+  nextMap: Map<string, string>,
+  prefix: string,
+  offlineSinceMs: number | null,
+  nowMs: number,
+  ttlMs: number = ORCA_TRANSIENT_OFFLINE_STATE_TTL_MS
+): void {
+  if (offlineSinceMs === null || nowMs - offlineSinceMs > ttlMs) return;
+  for (const [key, state] of prevMap.entries()) {
+    if (key.startsWith(prefix) && !nextMap.has(key)) {
+      nextMap.set(key, state);
+    }
+  }
+}
+
 export function ballTransitionNotice(
   engine: "orca" | "codex",
   prev: string | undefined,

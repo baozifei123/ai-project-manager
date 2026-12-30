@@ -34,6 +34,7 @@ import {
   floatingBallStatusSublabel,
   formatElapsedCompact,
   formatResetClock,
+  preserveTransientOfflineStates,
   reconcileFloatingBallSessions,
   resolveFloatingBallCollapsedTone,
   resolveFloatingBallThemeTarget,
@@ -197,6 +198,7 @@ export function FloatingBallPage() {
   hoverFreezeRef.current = hoverFreezeActive;
   const [recentCompletedPulse, setRecentCompletedPulse] = useState(false);
   const prevStateByIdRef = useRef<Map<string, string>>(new Map());
+  const orcaOfflineSinceRef = useRef<number | null>(null);
   const initializedPollRef = useRef(false);
   const [contextConfig, setContextConfig] = useState<T3ContextThresholdConfig>(
     DEFAULT_T3_CONTEXT_THRESHOLDS
@@ -765,6 +767,22 @@ export function FloatingBallPage() {
                   .catch(() => {});
               }
             }
+          }
+
+          const nowMs = Date.now();
+          if (!orcaEnabled || orcaOnline) {
+            orcaOfflineSinceRef.current = null;
+          } else {
+            if (orcaOfflineSinceRef.current === null) {
+              orcaOfflineSinceRef.current = nowMs;
+            }
+            preserveTransientOfflineStates(
+              prevMap,
+              nextMap,
+              "orca:",
+              orcaOfflineSinceRef.current,
+              nowMs
+            );
           }
 
           prevStateByIdRef.current = nextMap;

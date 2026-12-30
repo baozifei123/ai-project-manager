@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const ORCA_FB_FRESH_TTL: Duration = Duration::from_millis(2_000);
-const ORCA_FB_GRACE_WINDOW: Duration = Duration::from_secs(15);
+const ORCA_FB_GRACE_WINDOW: Duration = Duration::from_secs(25);
 
 struct OrcaFbCache {
     fetched_at: Instant,
@@ -275,6 +275,31 @@ fn child_display_label(s: &OrcaAgentSession) -> String {
     raw.to_string()
 }
 
+fn same_worktree(a: &OrcaAgentSession, b: &OrcaAgentSession) -> bool {
+    let a_id = a.worktree_id.trim();
+    let b_id = b.worktree_id.trim();
+    if !a_id.is_empty() && !b_id.is_empty() {
+        return a_id.eq_ignore_ascii_case(b_id);
+    }
+    let a_path = crate::models::path_key(&a.worktree_path);
+    let b_path = crate::models::path_key(&b.worktree_path);
+    if !a_path.is_empty() && !b_path.is_empty() {
+        return a_path == b_path;
+    }
+    a_id.is_empty() && b_id.is_empty() && a_path.is_empty() && b_path.is_empty()
+}
+
+fn should_fold_child_into_parent(child: &OrcaAgentSession, parent: &OrcaAgentSession) -> bool {
+    // Only fold internal subagents that belong to the same worktree (e.g. Bot workspace
+    // sub-workers) or are explicitly hidden/folded by Orca. Cross-worktree standalone
+    // orchestration sessions with `activity.listed == true` stay independent rows so
+    // users can monitor and jump into each repository/worktree directly.
+    if child.folded_child || child.unlisted {
+        return true;
+    }
+    same_worktree(child, parent)
+}
+
 fn is_untouched_bot_bootstrap_session(s: &OrcaAgentSession) -> bool {
     let Some(bot) = s
         .bot_name
@@ -363,6 +388,9 @@ pub(super) fn snapshot_from_overview_at(
         let Some(p_idx) = parent_idx.filter(|&p| p != idx) else {
             continue;
         };
+        if !should_fold_child_into_parent(s, &ov.sessions[p_idx]) {
+            continue;
+        }
 
         folded_indices.insert(idx);
         let summary = children_by_parent.entry(p_idx).or_default();
@@ -528,10 +556,11 @@ pub(super) fn snapshot_from_overview_at(
         let effective_seen = baseline_ts.max(seen_ts("orca"));
         let within_24h = effective_updated_ts > 0
             && (now_ts <= 0 || now_ts.saturating_sub(effective_updated_ts) <= 24 * 3600);
+        let has_unseen_failure = is_error || is_interrupted;
         let unread = !is_live
             && !is_dismissed
             && within_24h
-            && (s.unread || bubbled_failure.is_some())
+            && (s.unread || has_unseen_failure)
             && effective_updated_ts > effective_seen;
 
         if !is_live && !unread {

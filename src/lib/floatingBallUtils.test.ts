@@ -17,6 +17,7 @@ import {
   hasNewFloatingBallUrgentAlert,
   nativeCodexSessions,
   orcaBallStatus,
+  preserveTransientOfflineStates,
   reconcileFloatingBallSessions,
   resolveFloatingBallCollapsedTone,
   resolveFloatingBallThemeTarget,
@@ -547,5 +548,23 @@ describe("floatingBallUtils", () => {
         []
       )
     ).toBeNull();
+  });
+
+  it("preserves prior orca state entries during brief transient offline blips and drops after TTL", () => {
+    const prev = new Map<string, string>([
+      ["orca:s1", "working"],
+      ["orca:s2", "blocked"],
+      ["codex:c1", "working"],
+    ]);
+
+    const nextWithinTtl = new Map<string, string>([["orca:s2", "completed"]]);
+    preserveTransientOfflineStates(prev, nextWithinTtl, "orca:", 10_000, 35_000, 60_000);
+    expect(nextWithinTtl.get("orca:s1")).toBe("working");
+    expect(nextWithinTtl.get("orca:s2")).toBe("completed");
+    expect(nextWithinTtl.has("codex:c1")).toBe(false);
+
+    const nextAfterTtl = new Map<string, string>();
+    preserveTransientOfflineStates(prev, nextAfterTtl, "orca:", 10_000, 75_000, 60_000);
+    expect(nextAfterTtl.size).toBe(0);
   });
 });

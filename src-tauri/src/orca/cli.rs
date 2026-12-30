@@ -113,6 +113,32 @@ pub fn record_runtime_unavailable(err: &str) {
     }
 }
 
+/// Records a transient CLI read timeout.
+/// A single timeout (e.g. Orca momentarily busy with many concurrent workers) does NOT
+/// engage global backoff so the next floating-ball poll can retry immediately instead of
+/// short-circuiting and punching through the grace window.
+pub fn record_read_timeout(err: &str) {
+    if let Ok(mut guard) = BACKOFF_STATE.lock() {
+        guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
+        guard.last_error = Some(err.to_string());
+        if guard.consecutive_failures < 2 {
+            return;
+        }
+        let secs = match guard.consecutive_failures {
+            2 => 10u64,
+            3 => 20u64,
+            4 => 40u64,
+            _ => 60u64,
+        };
+        guard.until = Some(Instant::now() + Duration::from_secs(secs));
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        guard.until_unix_ts = Some(now_unix + secs as i64);
+    }
+}
+
 pub fn reset_backoff() {
     record_cli_success();
 }
@@ -384,7 +410,7 @@ fn exec_cli_capture(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    record_runtime_unavailable(&format!("orca CLI 超时 ({timeout_ms}ms)"));
+                    record_read_timeout(&format!("orca CLI 超时 ({timeout_ms}ms)"));
                     return Err(OrcaCliError::Timeout(timeout_ms));
                 }
                 std::thread::sleep(Duration::from_millis(20));

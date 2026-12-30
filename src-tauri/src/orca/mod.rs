@@ -27,7 +27,7 @@ pub use overview::*;
 pub use types::*;
 
 /// Default timeout for read-only `orca --json` CLI invocations.
-pub(crate) const ORCA_READ_TIMEOUT_MS: u64 = 6_000;
+pub(crate) const ORCA_READ_TIMEOUT_MS: u64 = 10_000;
 /// Default timeout for mutating / launch `orca --json` CLI invocations.
 pub(crate) const ORCA_ACTION_TIMEOUT_MS: u64 = 12_000;
 /// Short in-memory TTL cache to deduplicate concurrent main-window + floating-ball + tree polls.

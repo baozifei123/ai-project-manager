@@ -980,3 +980,247 @@ fn fast_path_uia_tab_parser_guards_close_buttons_and_generic_titles() {
         TabMatchOutcome::Ambiguous(2)
     );
 }
+
+#[test]
+fn cross_worktree_listed_workers_stay_independent_while_folded_and_same_worktree_fold() {
+    use super::floating_ball::snapshot_from_overview_at;
+    use super::types::OrcaOverview;
+
+    let now_ts: i64 = 1_798_533_600;
+    let recent_ms = (now_ts - 60) * 1000;
+
+    let ps_val = json!({
+        "worktrees": [
+            {
+                "workspaceKind": "git",
+                "worktreeId": "repo-code::E:/code",
+                "repoId": "repo-code",
+                "hostId": "local",
+                "repo": "code",
+                "path": "E:/code",
+                "isMainWorktree": true,
+                "displayName": "code",
+                "agents": [
+                    {
+                        "paneKey": "structured-agent-session-parent-main:p1",
+                        "orcaSessionId": "parent-main",
+                        "agentType": "antigravity",
+                        "state": "done",
+                        "conversationName": "大量 Token 利用方向与项目建议",
+                        "mainAgent": { "state": "done", "outcome": "success", "stateStartedAt": recent_ms },
+                        "updatedAt": recent_ms,
+                        "activity": { "listed": true, "status": "done", "unread": true, "title": "大量 Token 利用方向与项目建议" }
+                    },
+                    {
+                        "paneKey": "structured-agent-session-same-wt-child:p2",
+                        "parentPaneKey": "structured-agent-session-parent-main:p1",
+                        "orcaSessionId": "same-wt-child",
+                        "agentType": "codex",
+                        "state": "done",
+                        "taskTitle": "同工作区内部子任务",
+                        "mainAgent": { "state": "done", "outcome": "success", "stateStartedAt": recent_ms },
+                        "updatedAt": recent_ms,
+                        "activity": { "listed": true, "status": "done", "unread": true, "childOf": "structured-agent-session-parent-main:p1" }
+                    }
+                ]
+            },
+            {
+                "workspaceKind": "git",
+                "worktreeId": "repo-aipm::C:/Users/baozi/orca/workspaces/AI项目管理器/wave3-quality-202612",
+                "repoId": "repo-aipm",
+                "hostId": "local",
+                "repo": "AI项目管理器",
+                "path": "C:/Users/baozi/orca/workspaces/AI项目管理器/wave3-quality-202612",
+                "isMainWorktree": false,
+                "displayName": "wave3-quality-202612",
+                "agents": [
+                    {
+                        "paneKey": "structured-agent-session-c28f785c:p3",
+                        "parentPaneKey": "structured-agent-session-parent-main:p1",
+                        "orcaSessionId": "c28f785c-2a23-4657-ab08-f8b63fd5897d",
+                        "agentType": "codex",
+                        "state": "working",
+                        "taskTitle": "Wave 1 Read-Only Deep CR: AI项目管理器 (v2.36.1)",
+                        "displayName": "Wave 1 Read-Only Deep CR: AI项目管理器 (v2.36.1)",
+                        "conversationName": "Wave 1 Read-Only Deep CR: AI项目管理器 (v2.36.1)",
+                        "toolName": "shell",
+                        "mainAgent": { "state": "working", "stateStartedAt": recent_ms },
+                        "updatedAt": recent_ms,
+                        "activity": {
+                            "listed": true,
+                            "status": "working",
+                            "unread": false,
+                            "title": "Wave 1 Read-Only Deep CR: AI项目管理器 (v2.36.1)",
+                            "childOf": "structured-agent-session-parent-main:p1"
+                        }
+                    },
+                    {
+                        "paneKey": "structured-agent-session-explicit-folded:p4",
+                        "parentPaneKey": "structured-agent-session-parent-main:p1",
+                        "orcaSessionId": "explicit-folded",
+                        "agentType": "codex",
+                        "state": "done",
+                        "taskTitle": "显式折叠子任务",
+                        "mainAgent": { "state": "done", "outcome": "success", "stateStartedAt": recent_ms },
+                        "updatedAt": recent_ms,
+                        "activity": {
+                            "listed": true,
+                            "status": "done",
+                            "unread": true,
+                            "foldedChild": true,
+                            "childOf": "structured-agent-session-parent-main:p1"
+                        }
+                    }
+                ]
+            }
+        ]
+    });
+
+    let (_, sessions) = parse_worktree_ps_result(&ps_val, &[], now_ts);
+    let ov = OrcaOverview {
+        online: true,
+        sessions,
+        ..Default::default()
+    };
+    let snap = snapshot_from_overview_at(ov, "", &Default::default(), now_ts);
+
+    // `c28f785c` (cross-worktree listed worker) and `parent-main` (done + unread) both surface
+    // independently, while `same-wt-child` and `explicit-folded` remain folded.
+    assert_eq!(snap.sessions.len(), 2);
+    assert_eq!(snap.live_count, 1);
+    assert_eq!(snap.working_count, 1);
+    assert_eq!(snap.unread_count, 1);
+
+    let worker = snap
+        .sessions
+        .iter()
+        .find(|s| s.orca_session_id == "c28f785c-2a23-4657-ab08-f8b63fd5897d")
+        .expect("cross-worktree listed worker must surface independently");
+    assert_eq!(worker.state, "working");
+    assert_eq!(
+        worker.title,
+        "Wave 1 Read-Only Deep CR: AI项目管理器 (v2.36.1)"
+    );
+
+    let parent = snap
+        .sessions
+        .iter()
+        .find(|s| s.orca_session_id == "parent-main")
+        .expect("parent session must surface its own done + unread state");
+    assert_eq!(parent.state, "done");
+    assert!(parent.unread);
+    assert_eq!(parent.active_subagent_count, 0);
+}
+
+#[test]
+fn recent_failed_and_interrupted_sessions_surface_even_when_orca_unread_is_false() {
+    use super::floating_ball::snapshot_from_overview_at;
+    use super::types::OrcaOverview;
+
+    let now_ts: i64 = 1_798_533_600;
+    let recent_ms = (now_ts - 120) * 1000;
+
+    let ps_val = json!({
+        "worktrees": [
+            {
+                "workspaceKind": "git",
+                "worktreeId": "repo-1::E:/code/demo",
+                "repoId": "repo-1",
+                "hostId": "local",
+                "repo": "demo",
+                "path": "E:/code/demo",
+                "displayName": "master",
+                "agents": [
+                    {
+                        "paneKey": "structured-agent-session-err-1:p1",
+                        "orcaSessionId": "err-1",
+                        "agentType": "antigravity",
+                        "state": "done",
+                        "conversationName": "接口报错任务",
+                        "mainAgent": { "state": "done", "outcome": "error", "stateStartedAt": recent_ms },
+                        "updatedAt": recent_ms,
+                        "activity": { "listed": true, "status": "done", "unread": false, "title": "接口报错任务" }
+                    },
+                    {
+                        "paneKey": "structured-agent-session-int-2:p2",
+                        "orcaSessionId": "int-2",
+                        "agentType": "antigravity",
+                        "state": "done",
+                        "interrupted": true,
+                        "conversationName": "400中断任务",
+                        "mainAgent": { "state": "done", "outcome": "cancellation", "stateStartedAt": recent_ms },
+                        "updatedAt": recent_ms,
+                        "activity": { "listed": true, "status": "interrupted", "unread": false, "title": "400中断任务" }
+                    },
+                    {
+                        "paneKey": "structured-agent-session-ok-read:p3",
+                        "orcaSessionId": "ok-read",
+                        "agentType": "antigravity",
+                        "state": "done",
+                        "conversationName": "正常已读完成",
+                        "mainAgent": { "state": "done", "outcome": "success", "stateStartedAt": recent_ms },
+                        "updatedAt": recent_ms,
+                        "activity": { "listed": true, "status": "done", "unread": false, "title": "正常已读完成" }
+                    }
+                ]
+            }
+        ]
+    });
+
+    let (_, sessions) = parse_worktree_ps_result(&ps_val, &[], now_ts);
+    let ov = OrcaOverview {
+        online: true,
+        sessions,
+        ..Default::default()
+    };
+
+    let snap = snapshot_from_overview_at(ov.clone(), "", &Default::default(), now_ts);
+    assert_eq!(snap.sessions.len(), 2);
+    assert_eq!(snap.unread_count, 2);
+    assert!(snap
+        .sessions
+        .iter()
+        .any(|s| s.orca_session_id == "err-1" && s.state == "failed" && s.unread));
+    assert!(snap
+        .sessions
+        .iter()
+        .any(|s| s.orca_session_id == "int-2" && s.state == "interrupted" && s.unread));
+    assert!(
+        snap.sessions.iter().all(|s| s.orca_session_id != "ok-read"),
+        "normal completed read session must stay quiet"
+    );
+
+    // Local watermark cleanly clears both once user marks them read.
+    let read_at = chrono::DateTime::from_timestamp(now_ts, 0)
+        .unwrap()
+        .to_rfc3339();
+    let marks = [
+        ("orca:err-1".to_string(), read_at.clone()),
+        ("orca:int-2".to_string(), read_at),
+    ]
+    .into();
+    let cleared = snapshot_from_overview_at(ov, "", &marks, now_ts);
+    assert!(cleared.sessions.is_empty());
+}
+
+#[test]
+fn single_read_timeout_does_not_engage_global_backoff_until_consecutive() {
+    use super::cli::{
+        current_backoff_status, record_cli_success, record_read_timeout, reset_backoff,
+    };
+
+    reset_backoff();
+    assert!(current_backoff_status().is_none());
+
+    // First transient timeout leaves backoff clear so the next poll can retry immediately.
+    record_read_timeout("timeout-1");
+    assert!(current_backoff_status().is_none());
+
+    // Second consecutive timeout engages backoff.
+    record_read_timeout("timeout-2");
+    assert!(current_backoff_status().is_some());
+
+    // Any subsequent success resets backoff cleanly.
+    record_cli_success();
+    assert!(current_backoff_status().is_none());
+}
